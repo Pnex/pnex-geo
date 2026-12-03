@@ -1,0 +1,175 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+use serde_json::Value;
+
+use super::{PageHeader, enc};
+use crate::{api, ui};
+
+const SPEC: &str = "/v1/openapi.json";
+
+/// The OpenAPI document of the server, readable, with its download.
+#[component]
+pub fn ApiDoc() -> Element {
+    let spec = use_resource(|| async { api::get(&api::origin(), SPEC).await });
+    rsx! {
+        PageHeader { title: t!("api-title") }
+        match spec() {
+            None => rsx! { ui::StateMark { state: ui::State::Idle, label: "…" } },
+            Some(Err(e)) => rsx! { ui::StateMark { state: ui::State::Alarm, label: t!("compare-error", error: e) } },
+            Some(Ok(r)) => rsx! { Spec { spec: r.body } },
+        }
+    }
+}
+
+#[component]
+fn Spec(spec: Value) -> Element {
+    let info = &spec["info"];
+    // The geocoding routes first, then the others (serde_json sorts the keys).
+    let mut ops: Vec<(String, String, Value)> = spec["paths"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(path, item)| item.as_object().into_iter().flatten().map(move |(m, op)| (path.clone(), m.clone(), op.clone())))
+        .collect();
+    ops.sort_by_key(|(path, _, op)| (op["tags"][0] != "Geocoding", path.clone()));
+    rsx! {
+        div { class: "mb-6 flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between {ui::PANEL}",
+            div { class: "min-w-0",
+                div { class: "flex flex-wrap items-center gap-2",
+                    span { class: "text-base font-semibold text-ink", {info["title"].as_str().unwrap_or("")} }
+                    ui::LabelTag { name: "OpenAPI".to_string(), value: spec["openapi"].as_str().map(String::from) }
+                    ui::LabelTag { name: t!("api-version"), value: info["version"].as_str().map(String::from) }
+                }
+                p { class: "mt-2 max-w-2xl text-sm text-slate", Text { text: info["description"].as_str().unwrap_or("").to_string() } }
+            }
+            div { class: "flex shrink-0 gap-2",
+                a { class: ui::BTN_PRIMARY, href: SPEC, download: "pnex-pelias-openapi.json", {t!("api-download")} }
+                a { class: ui::BTN_SECONDARY, href: SPEC, target: "_blank", {t!("api-open")} }
+            }
+        }
+        div { class: "space-y-4",
+            for (path , method , op) in ops {
+                Operation { key: "{method} {path}", path, method, op }
+            }
+        }
+    }
+}
+
+/// A request with the example of each required parameter.
+fn example_url(path: &str, op: &Value) -> Option<String> {
+    let params = op["parameters"].as_array()?;
+    let query: Vec<String> = params
+        .iter()
+        .filter(|p| p["in"] == "query" && p["required"] == true)
+        .map(|p| format!("{}={}", p["name"].as_str().unwrap_or(""), enc(&example(p))))
+        .collect();
+    (!query.is_empty()).then(|| format!("{path}?{}", query.join("&")))
+}
+
+fn example(p: &Value) -> String {
+    match &p["example"] {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    }
+}
+
+#[component]
+fn Operation(path: String, method: String, op: Value) -> Element {
+    let params = op["parameters"].as_array().cloned().unwrap_or_default();
+    let responses = op["responses"].as_object().cloned().unwrap_or_default();
+    let try_url = example_url(&path, &op);
+    let cell = "px-3 py-2 align-top text-sm text-ink";
+    rsx! {
+        section { class: ui::PANEL,
+            div { class: "flex flex-wrap items-center gap-3 border-b border-line px-4 py-3",
+                span { class: "rounded bg-signal-soft px-2 py-0.5 font-mono text-xs font-semibold uppercase text-signal", "{method}" }
+                code { class: "font-mono text-sm font-semibold text-ink", "{path}" }
+                span { class: "text-sm text-slate", {op["summary"].as_str().unwrap_or("")} }
+                if let Some(url) = try_url {
+                    a { class: "ml-auto {ui::BTN_GHOST}", href: "{url}", target: "_blank", {t!("api-try")} }
+                }
+            }
+            div { class: "space-y-4 px-4 py-3",
+                if let Some(d) = op["description"].as_str() {
+                    p { class: "text-sm text-slate", Text { text: d.to_string() } }
+                }
+                if !params.is_empty() {
+                    div { class: "overflow-x-auto rounded-md border border-line",
+                        table { class: "min-w-full divide-y divide-line",
+                            thead { class: "bg-gray-50",
+                                tr {
+                                    for key in ["api-param", "api-in", "api-type", "api-description", "api-example"] {
+                                        th { key: "{key}", class: "px-3 py-2 text-left text-xs font-medium text-slate", {t!(key)} }
+                                    }
+                                }
+                            }
+                            tbody { class: "divide-y divide-line",
+                                for p in params {
+                                    tr { key: "{p[\"name\"]}",
+                                        td { class: "whitespace-nowrap {cell}",
+                                            code { class: "font-mono text-xs", {p["name"].as_str().unwrap_or("")} }
+                                            if p["required"] == true {
+                                                span { class: "ml-1 text-mark", title: t!("api-required"), "*" }
+                                            }
+                                        }
+                                        td { class: "{cell} text-slate", {p["in"].as_str().unwrap_or("")} }
+                                        td { class: "whitespace-nowrap font-mono text-xs {cell}", {schema_type(&p["schema"])} }
+                                        td { class: "min-w-64 {cell}", Text { text: p["description"].as_str().unwrap_or("").to_string() } }
+                                        td { class: "font-mono text-xs {cell}", {example(&p)} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "flex flex-wrap gap-2",
+                    for (code , r) in responses {
+                        ui::LabelTag { key: "{code}", name: code.clone(), value: r["description"].as_str().map(|d| d.replace('`', "")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A text of the document: each part between backticks is code.
+#[component]
+fn Text(text: String) -> Element {
+    rsx! {
+        for (i , part) in text.split('`').enumerate() {
+            if i % 2 == 1 {
+                code { key: "{i}", class: "rounded bg-gray-100 px-1 font-mono text-xs text-ink", "{part}" }
+            } else {
+                span { key: "{i}", "{part}" }
+            }
+        }
+    }
+}
+
+/// `number`, `integer 1…40 (10)`: the type, its bounds and its default.
+fn schema_type(s: &Value) -> String {
+    let mut t = s["type"].as_str().unwrap_or("").to_string();
+    if let (Some(a), Some(b)) = (s.get("minimum"), s.get("maximum")) {
+        t += &format!(" {a}…{b}");
+    }
+    if let Some(d) = s.get("default") {
+        t += &format!(" ({d})");
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn example_url_uses_the_required_parameters() {
+        let op = json!({"parameters": [
+            {"name": "point.lat", "in": "query", "required": true, "example": 50.8},
+            {"name": "lang", "in": "query", "required": false, "example": "fr"},
+            {"name": "ids", "in": "query", "required": true, "example": "a:b:c d"}]});
+        assert_eq!(super::example_url("/v1/x", &op).unwrap(), "/v1/x?point.lat=50.8&ids=a:b:c%20d");
+        assert_eq!(super::schema_type(&json!({"type": "integer", "minimum": 1, "maximum": 40, "default": 10})), "integer 1…40 (10)");
+    }
+}

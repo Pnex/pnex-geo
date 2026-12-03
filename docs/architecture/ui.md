@@ -37,8 +37,11 @@ The Run serves the files of the Dashboard at `/ui`. An unknown path under `/ui` 
 | Overview | `/ui/` | none: the state of the server and the list of the Tools |
 | Search | `/ui/search` | the demo of `pelias/leaflet-plugin` and the map of the pip-service demo |
 | Compare | `/ui/compare` | `pelias/compare` |
+| API | `/ui/api` | the `/v1` documentation page of `pelias/api` |
 
 The Search Tool shows the results on a map. A click on the map sends a reverse request for that point. The map is MapLibre GL 6.10 (`crates/ui/assets/maplibre`, BSD-3-Clause). The basemap is OpenFreeMap: public vector tiles of OpenStreetMap, with no key. The pip-service demo uses the CARTO raster tiles, but CARTO now asks for a key.
+
+The API Tool reads `/v1/openapi.json` and shows each route with its parameters and responses. It gives the download of the document and an example request per route. The test `openapi_lists_the_routes` makes sure that the document lists the routes of the router.
 
 The theme can be light, dark or automatic. The language can be French or English. The browser keeps the two choices in `localStorage` (`pnex.theme`, `pnex.locale`), with the same keys as the PNeX front.
 
@@ -61,6 +64,7 @@ The theme can be light, dark or automatic. The language can be French or English
 | Web build | `cd crates/ui && ~/.cargo/bin/dx build --platform web --release` → `target/dx/ui/release/web/public` |
 | Serve with the Dashboard | `GEO_UI_DIR=<public folder> serve <index dir> <importPlace> <wof.db>...` |
 | Basemap | `https://tiles.openfreemap.org/styles/positron` (light), `…/styles/dark` (dark) |
+| OpenAPI document | `GET /v1/openapi.json` |
 | Development | `dx serve` in `crates/ui`: it sends `/v1/` and `/health/` to `127.0.0.1:4001` |
 
 ## 7. Remaining work
@@ -68,5 +72,5 @@ The theme can be light, dark or automatic. The language can be French or English
 - Put the Dashboard files in the `geo` binary, so that the Run stays one file.
 - Choose the basemap of a public deployment: OpenFreeMap, or tiles that we host.
 - Add the Tools of the Placeholder demo and of the interpolation demo when their routes exist.
-- Add the API documentation page and `/attribution`.
+- Add `/attribution`.
 - Choose a login before a public deployment of the Dashboard.

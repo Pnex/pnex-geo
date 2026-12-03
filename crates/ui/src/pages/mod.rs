@@ -1,8 +1,10 @@
+mod api_doc;
 mod compare;
 mod map;
 mod overview;
 mod search;
 
+pub use api_doc::ApiDoc;
 pub use compare::Compare;
 pub use overview::Overview;
 pub use search::Search;

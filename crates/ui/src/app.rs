@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-use crate::pages::{Compare, Overview, Search};
+use crate::pages::{ApiDoc, Compare, Overview, Search};
 use crate::{i18n, icons, theme, ui};
 
 #[derive(Clone, Debug, PartialEq, Routable)]
@@ -16,6 +16,8 @@ pub enum Route {
         Search {},
         #[route("/compare")]
         Compare {},
+        #[route("/api")]
+        ApiDoc {},
 }
 
 #[component]
@@ -120,6 +122,15 @@ fn Nav(on_navigate: EventHandler<()>) -> Element {
                     active: route == Route::Compare {},
                     on_navigate,
                 }
+            }
+            NavItem {
+                to: Route::ApiDoc {},
+                label: t!("nav-api"),
+                active: route == Route::ApiDoc {},
+                icon: rsx! {
+                    icons::Book { class: "h-5 w-5 shrink-0 text-slate" }
+                },
+                on_navigate,
             }
         }
     }

@@ -24,6 +24,7 @@ pub fn Overview() -> Element {
         div { class: "divide-y divide-line {ui::PANEL}",
             Tool { to: Route::Search {}, title: t!("nav-search"), text: t!("overview-tool-search"), pelias: "pelias/leaflet-plugin" }
             Tool { to: Route::Compare {}, title: t!("nav-compare"), text: t!("overview-tool-compare"), pelias: "pelias/compare" }
+            Tool { to: Route::ApiDoc {}, title: t!("nav-api"), text: t!("overview-tool-api"), pelias: "pelias/api /v1" }
         }
         p { class: "mt-4 text-sm text-slate", {t!("overview-coming")} }
     }

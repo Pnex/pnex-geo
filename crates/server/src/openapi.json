@@ -1,0 +1,559 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PNeX Pelias API",
+    "version": "0.1.0",
+    "description": "The routes of PNeX Pelias that exist today. They give the same responses as the Pelias API `/v1`. The other Pelias routes (`/v1/search`, `/v1/autocomplete`, `/v1/search/structured`) do not exist yet.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "This server"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Geocoding"
+    },
+    {
+      "name": "Health"
+    }
+  ],
+  "paths": {
+    "/v1/reverse": {
+      "get": {
+        "tags": [
+          "Geocoding"
+        ],
+        "operationId": "reverse",
+        "summary": "Places near a point",
+        "description": "Gives the addresses, streets and venues near the point, the nearest first. If there is none and the asked layers include an admin layer, it gives the admin areas that contain the point (coarse reverse).",
+        "parameters": [
+          {
+            "name": "point.lat",
+            "in": "query",
+            "required": true,
+            "description": "Latitude of the point, in degrees (WGS 84).",
+            "schema": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "example": 50.8466
+          },
+          {
+            "name": "point.lon",
+            "in": "query",
+            "required": true,
+            "description": "Longitude of the point, in degrees (WGS 84).",
+            "schema": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "example": 4.3528
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "Number of Features.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 40,
+              "default": 10
+            }
+          },
+          {
+            "name": "layers",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated layers or aliases: `address`, `street`, `venue`, `locality`, `region`, `country`, `coarse`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "address,venue"
+          },
+          {
+            "name": "sources",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated sources or aliases: `openstreetmap` (`osm`), `openaddresses` (`oa`), `whosonfirst` (`wof`), `geonames` (`gn`).",
+            "schema": {
+              "type": "string"
+            },
+            "example": "osm,oa"
+          },
+          {
+            "name": "boundary.circle.radius",
+            "in": "query",
+            "required": false,
+            "description": "Search radius in km.",
+            "schema": {
+              "type": "number",
+              "minimum": 1e-05,
+              "maximum": 5,
+              "default": 1
+            }
+          },
+          {
+            "name": "boundary.country",
+            "in": "query",
+            "required": false,
+            "description": "Only the Features of this country: ISO 3166-1 alpha-2 or alpha-3 code.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "BE"
+          },
+          {
+            "name": "boundary.gid",
+            "in": "query",
+            "required": false,
+            "description": "Only the Features inside this admin area, given by its gid.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "whosonfirst:locality:101748101"
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": false,
+            "description": "Language of the names and labels, as a BCP 47 tag (`fr`, `nl-BE`). It has priority over the `Accept-Language` header.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr"
+          },
+          {
+            "name": "Accept-Language",
+            "in": "header",
+            "required": false,
+            "description": "Language of the names and labels when `lang` is absent.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr-BE,fr;q=0.9"
+          },
+          {
+            "name": "debug",
+            "in": "query",
+            "required": false,
+            "description": "Accepted for Pelias compatibility. It has no effect.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Features. Unknown parameters give `geocoding.warnings`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                },
+                "example": {
+                  "type": "FeatureCollection",
+                  "bbox": [
+                    4.353034,
+                    50.846751,
+                    4.353034,
+                    50.846751
+                  ],
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {
+                        "type": "Point",
+                        "coordinates": [
+                          4.353034,
+                          50.846751
+                        ]
+                      },
+                      "properties": {
+                        "gid": "openstreetmap:address:node/10599227016",
+                        "source": "openstreetmap",
+                        "layer": "address",
+                        "name": "Grand-Place - Grote Markt 26",
+                        "housenumber": "26",
+                        "street": "Grand-Place - Grote Markt",
+                        "locality": "Brussels",
+                        "region": "Brussels",
+                        "country": "Belgium",
+                        "country_a": "BEL",
+                        "label": "Grand-Place - Grote Markt 26, BU, Belgium",
+                        "distance": 0.024,
+                        "confidence": 0.8,
+                        "accuracy": "point"
+                      }
+                    }
+                  ],
+                  "geocoding": {
+                    "version": "0.2",
+                    "attribution": "http://localhost:4001/attribution",
+                    "query": {
+                      "point.lat": 50.8466,
+                      "point.lon": 4.3528,
+                      "size": 1
+                    },
+                    "engine": {
+                      "name": "Pelias",
+                      "author": "Mapzen",
+                      "version": "1.0"
+                    },
+                    "timestamp": 1796331525374
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is not valid. `features` is empty and `geocoding.errors` gives the reasons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/place": {
+      "get": {
+        "tags": [
+          "Geocoding"
+        ],
+        "operationId": "place",
+        "summary": "Places by gid",
+        "description": "Gives the Places with these gids, in the same order.",
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "required": true,
+            "description": "Comma-separated gids, in the form `source:layer:id`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "whosonfirst:locality:101748101,openstreetmap:address:node/10599227016"
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": false,
+            "description": "Language of the names and labels, as a BCP 47 tag (`fr`, `nl-BE`). It has priority over the `Accept-Language` header.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr"
+          },
+          {
+            "name": "Accept-Language",
+            "in": "header",
+            "required": false,
+            "description": "Language of the names and labels when `lang` is absent.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr-BE,fr;q=0.9"
+          },
+          {
+            "name": "debug",
+            "in": "query",
+            "required": false,
+            "description": "Accepted for Pelias compatibility. It has no effect.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Features. Unknown parameters give `geocoding.warnings`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                },
+                "example": {
+                  "type": "FeatureCollection",
+                  "bbox": [
+                    4.353034,
+                    50.846751,
+                    4.353034,
+                    50.846751
+                  ],
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {
+                        "type": "Point",
+                        "coordinates": [
+                          4.353034,
+                          50.846751
+                        ]
+                      },
+                      "properties": {
+                        "gid": "openstreetmap:address:node/10599227016",
+                        "source": "openstreetmap",
+                        "layer": "address",
+                        "name": "Grand-Place - Grote Markt 26",
+                        "housenumber": "26",
+                        "street": "Grand-Place - Grote Markt",
+                        "locality": "Brussels",
+                        "region": "Brussels",
+                        "country": "Belgium",
+                        "country_a": "BEL",
+                        "label": "Grand-Place - Grote Markt 26, BU, Belgium",
+                        "distance": 0.024,
+                        "confidence": 0.8,
+                        "accuracy": "point"
+                      }
+                    }
+                  ],
+                  "geocoding": {
+                    "version": "0.2",
+                    "attribution": "http://localhost:4001/attribution",
+                    "query": {
+                      "point.lat": 50.8466,
+                      "point.lon": 4.3528,
+                      "size": 1
+                    },
+                    "engine": {
+                      "name": "Pelias",
+                      "author": "Mapzen",
+                      "version": "1.0"
+                    },
+                    "timestamp": 1796331525374
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is not valid. `features` is empty and `geocoding.errors` gives the reasons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/live": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "operationId": "live",
+        "summary": "Liveness",
+        "description": "Responds `ok` when the process responds.",
+        "responses": {
+          "200": {
+            "description": "The process responds.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "ok"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "operationId": "openapi",
+        "summary": "This document",
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "FeatureCollection": {
+        "type": "object",
+        "required": [
+          "type",
+          "features",
+          "geocoding"
+        ],
+        "properties": {
+          "type": {
+            "const": "FeatureCollection"
+          },
+          "bbox": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "min lon, min lat, max lon, max lat"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            }
+          },
+          "geocoding": {
+            "$ref": "#/components/schemas/Geocoding"
+          }
+        }
+      },
+      "Feature": {
+        "type": "object",
+        "required": [
+          "type",
+          "geometry",
+          "properties"
+        ],
+        "properties": {
+          "type": {
+            "const": "Feature"
+          },
+          "bbox": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "geometry": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "Point"
+              },
+              "coordinates": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "description": "lon, lat"
+              }
+            }
+          },
+          "properties": {
+            "$ref": "#/components/schemas/Properties"
+          }
+        }
+      },
+      "Properties": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "The admin hierarchy also gives `<layer>`, `<layer>_gid` and `<layer>_a` for each parent (country, region, locality…).",
+        "properties": {
+          "gid": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "housenumber": {
+            "type": "string"
+          },
+          "street": {
+            "type": "string"
+          },
+          "postalcode": {
+            "type": "string"
+          },
+          "accuracy": {
+            "enum": [
+              "point",
+              "centroid"
+            ]
+          },
+          "distance": {
+            "type": "number",
+            "description": "Distance to the asked point in km (reverse only)."
+          },
+          "confidence": {
+            "type": "number",
+            "description": "Reverse only."
+          },
+          "addendum": {
+            "type": "object"
+          }
+        }
+      },
+      "Geocoding": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "attribution": {
+            "type": "string"
+          },
+          "query": {
+            "type": "object",
+            "description": "The parameters after the sanitizers."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "engine": {
+            "type": "object"
+          },
+          "timestamp": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

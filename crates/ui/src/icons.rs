@@ -38,3 +38,8 @@ pub fn Menu(class: String) -> Element {
 pub fn X(class: String) -> Element {
     rsx! { Icon { class, d: "M18 6 6 18M6 6l12 12" } }
 }
+
+#[component]
+pub fn Book(class: String) -> Element {
+    rsx! { Icon { class, d: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" } }
+}

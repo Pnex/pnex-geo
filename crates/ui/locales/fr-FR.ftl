@@ -21,7 +21,7 @@ overview-tools = Outils
 overview-tool-search = Envoyer une requête à /v1/place ou /v1/reverse et lire le résultat.
 overview-tool-compare = Envoyer la même requête à deux serveurs et voir les différences.
 overview-pelias-tool = Outil Pelias
-overview-coming = Pas encore : la démo de Placeholder, la démo d'interpolation et la documentation de l'API.
+overview-coming = Pas encore : la démo de Placeholder et la démo d'interpolation.
 
 search-title = Recherche
 search-place = Lieu
@@ -56,3 +56,17 @@ compare-same = Réponses identiques
 compare-different = Réponses différentes
 compare-features-same = Mêmes Features dans un autre ordre
 compare-error = La requête a échoué : { $error }
+
+nav-api = API
+overview-tool-api = Lire le document OpenAPI des routes et le télécharger.
+api-title = API
+api-version = Version
+api-download = Télécharger (JSON)
+api-open = Ouvrir le JSON
+api-try = Essayer
+api-param = Paramètre
+api-in = Où
+api-type = Type
+api-description = Description
+api-example = Exemple
+api-required = Obligatoire

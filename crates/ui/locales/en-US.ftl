@@ -21,7 +21,7 @@ overview-tools = Tools
 overview-tool-search = Send a request to /v1/place or /v1/reverse and read the result.
 overview-tool-compare = Send the same request to two servers and see the differences.
 overview-pelias-tool = Pelias tool
-overview-coming = Not yet: the Placeholder demo, the interpolation demo and the API documentation.
+overview-coming = Not yet: the Placeholder demo and the interpolation demo.
 
 search-title = Search
 search-place = Place
@@ -56,3 +56,17 @@ compare-same = Same response
 compare-different = Different responses
 compare-features-same = Same Features in another order
 compare-error = The request failed: { $error }
+
+nav-api = API
+overview-tool-api = Read the OpenAPI document of the routes and download it.
+api-title = API
+api-version = Version
+api-download = Download (JSON)
+api-open = Open the JSON
+api-try = Try
+api-param = Parameter
+api-in = In
+api-type = Type
+api-description = Description
+api-example = Example
+api-required = Required

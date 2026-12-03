@@ -42,11 +42,18 @@ impl Data {
     }
 }
 
+/// The OpenAPI 3.1 document of the routes below (`docs/architecture/ui.md`).
+pub const OPENAPI: &str = include_str!("openapi.json");
+
+/// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
+pub const ROUTES: [&str; 4] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json"];
+
 pub fn router(data: Data) -> Router {
     Router::new()
-        .route("/v1/place", get(place))
-        .route("/v1/reverse", get(reverse))
-        .route("/health/live", get(|| async { "ok" }))
+        .route(ROUTES[0], get(place))
+        .route(ROUTES[1], get(reverse))
+        .route(ROUTES[2], get(|| async { "ok" }))
+        .route(ROUTES[3], get(|| async { ([(header::CONTENT_TYPE, "application/json")], OPENAPI) }))
         .with_state(Arc::new(data))
 }
 
@@ -297,6 +304,16 @@ fn extent(features: &[Value]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openapi_lists_the_routes() {
+        let spec: Value = serde_json::from_str(OPENAPI).unwrap();
+        let mut paths: Vec<&str> = spec["paths"].as_object().unwrap().keys().map(String::as_str).collect();
+        let mut routes = ROUTES.to_vec();
+        paths.sort();
+        routes.sort();
+        assert_eq!(paths, routes);
+    }
 
     #[test]
     fn ids_errors_as_pelias() {

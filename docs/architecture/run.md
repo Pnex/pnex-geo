@@ -201,6 +201,7 @@ stateDiagram-v2
 | `GET /v1/attribution`, `/status` | same |
 | `GET /health/live`, `GET /health/ready` | new: process alive, state of each Component, Artifact version, Cache mode |
 | `GET /metrics` | new: Prometheus, see `storage.md` §6.4 |
+| `GET /v1/openapi.json` | new: the OpenAPI 3.1 document of the routes that exist (`crates/server/src/openapi.json`) |
 
 | Parameter | Rule |
 |---|---|

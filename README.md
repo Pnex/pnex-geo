@@ -83,9 +83,24 @@ The details are in [`docs/journal/`](docs/journal/).
 - `/v1/place` and `/v1/reverse`, with the coarse reverse, `lang` and `Accept-Language`.
 - The Build of Belgium: ingest of all the sources, then the index.
 
-- A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, and a page that compares two servers. See [`docs/architecture/ui.md`](docs/architecture/ui.md).
+- A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, a page that compares two servers and the API reference. See [`docs/architecture/ui.md`](docs/architecture/ui.md).
+- An OpenAPI 3.1 document at `/v1/openapi.json`. The Dashboard shows it and gives its download.
 
-<p align="center"><img src="assets/ui-search.jpg" alt="The Search page of the Dashboard: a reverse request on the Grand-Place of Brussels, with the results on a map" width="800"></p>
+### The Dashboard
+
+A reverse request on the Grand-Place of Brussels. A click on the map sends a new request for that point.
+
+<p align="center"><img src="assets/ui-search.jpg" alt="The Search page: a reverse request on the Grand-Place of Brussels, with the results on a light map" width="800"></p>
+
+<p align="center"><img src="assets/ui-search-dark.jpg" alt="The same Search page with the dark theme" width="800"></p>
+
+The same request to PNeX Pelias and to Pelias, side by side:
+
+<p align="center"><img src="assets/ui-compare.jpg" alt="The Compare page: PNeX Pelias at the left, Pelias at the right, the same Features" width="800"></p>
+
+The API page shows each route and gives the JSON file:
+
+<p align="center"><img src="assets/ui-api.jpg" alt="The API page: the routes /v1/place and /v1/reverse with their parameters, and the download button" width="800"></p>
 
 Not yet: `/v1/search`, `/v1/autocomplete` and `/v1/search/structured`. They need the address parser. See the [roadmap](docs/architecture/roadmap.md).
 
