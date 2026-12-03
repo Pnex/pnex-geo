@@ -40,3 +40,15 @@ Memory after the load:
 | `index_places`, two Partitions at the same time, `cell` field, one segment | 258 s | 5.2 GiB | 422 % | 3.6 GiB |
 
 With one segment, `compare_reverse` gives 2.7 ms per reverse query on average, against 3.9 ms with 25 segments. Elasticsearch gives 5.5 ms (`took`).
+
+## Idle memory
+
+pelias-rust was measured 10 s after the start, with no request. The Oracle containers were measured with no request, after the load test.
+
+| Server | Memory |
+|---|---|
+| pelias-rust, one process | 46 MiB RSS: 35 MiB of anonymous memory (Admin areas, names per language), 11 MiB of mapped files |
+| pelias-rust, after one reverse request | 76 MiB RSS: the process read 29 MiB of Index pages |
+| Oracle, six containers | 4,412 MiB: Elasticsearch 3,107 MiB, `placeholder` 664 MiB, `libpostal` 193 MiB, `interpolation` 183 MiB, `pip-service` 155 MiB, `api` 111 MiB |
+
+The Index files stay on the disk and in the page cache of the operating system. The process maps them and reads only the pages that a query needs.
