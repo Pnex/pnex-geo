@@ -1,0 +1,94 @@
+<p align="center">
+  <a href="https://pnex.io">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://pnex.io/logo-light.png">
+      <img src="https://pnex.io/logo.png" alt="PNeX" width="200">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <img src="assets/logo.svg" width="88" alt="PNeX Pelias logo">
+</p>
+
+<h1 align="center">PNeX Pelias</h1>
+
+<h3 align="center">Your addresses. Your server. One binary.</h3>
+
+<p align="center">
+  A geocoder in Rust with the Pelias API.<br>
+  One process and one file on S3. No Elasticsearch.<br>
+  An open-source product of <a href="https://pnex.io">PNeX</a>.
+</p>
+
+<p align="center">
+  <a href="https://www.rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2024-orange?logo=rust"></a>
+  <a href="#status"><img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-yellow"></a>
+  <a href="#parity-with-pelias"><img alt="Pelias API" src="https://img.shields.io/badge/API-Pelias%20%2Fv1-blue"></a>
+</p>
+
+<p align="center">
+  <a href="https://pnex.io"><b>PNeX</b></a> ·
+  <a href="docs/architecture/overview.md"><b>Docs</b></a> ·
+  <a href="docs/architecture/roadmap.md"><b>Roadmap</b></a> ·
+  <a href="docs/journal/"><b>Results</b></a>
+</p>
+
+---
+
+> [!WARNING]
+> **In development.** The numbers below are early. We took them on a laptop, with the Belgium data. The load tool and both servers shared the machine. The reference test will use a dedicated VM. The first results are very good.
+
+## What it is
+
+PNeX Pelias is a new geocoder. It reads open data and finds addresses and places. It keeps the HTTP API of [Pelias](https://github.com/pelias), so the clients of Pelias still work.
+
+- **Build**: each week, `task build` reads OpenStreetMap, OpenAddresses and Who's On First. It writes one Artifact for S3 and a torrent.
+- **Run**: `geo run` serves the API from that Artifact. One process does the work of the Pelias services and of Elasticsearch.
+
+PNeX Pelias is part of the PNeX vision. Your sources, your server, your data: a team can host it alone, on a small machine, from open data.
+
+## Status
+
+### Speed and memory (Belgium)
+
+| | Pelias | PNeX Pelias | Gain |
+|---|---|---|---|
+| Open data → searchable index | 36 min 22 s | 6 min 48 s (ingest 150 s + index 258 s) | ×5.3 |
+| `/v1/place` under load (16 users) | 1,578 req/s, p95 14.5 ms | 37,972 req/s, p95 0.95 ms | ×24 |
+| `/v1/reverse` under load (16 users) | 221 req/s, p95 113 ms | 1,950 req/s, p95 13.3 ms | ×8.8 |
+| Memory at idle | 4.4 GiB (6 containers) | 46 MiB (1 process) | ×95 less |
+| Memory under load | 4.6 GiB | 1.9 GiB, mostly index pages in the OS cache | ×2.4 less |
+| Index size | 3.0 GiB (Elasticsearch) | 3.6 GiB (tantivy) | — |
+| Server start | — | 0.9 s | — |
+
+### Parity with Pelias
+
+We compare each route with a running Pelias on the same data. The goal is the same response, field by field.
+
+| Part | Result |
+|---|---|
+| Text analyzers | all golden texts are the same |
+| Admin lookup (the parents of each place) | 20,000 / 20,000 the same |
+| `/v1/place` | 4,256 / 4,256 Features the same |
+| `/v1/reverse` | 226 / 276 responses the same, 238 if we ignore the order of ties. All 65 coarse requests are the same. |
+| `/v1/search` sanitizers | 57 / 60 the same |
+
+The other `/v1/reverse` responses differ only on ties. Two places are at the same distance, and Elasticsearch orders them by an internal number.
+
+The details are in [`docs/journal/`](docs/journal/).
+
+### What works today
+
+- `/v1/place` and `/v1/reverse`, with the coarse reverse, `lang` and `Accept-Language`.
+- The Build of Belgium: ingest of all the sources, then the index.
+
+Not yet: `/v1/search`, `/v1/autocomplete` and `/v1/search/structured`. They need the address parser. See the [roadmap](docs/architecture/roadmap.md).
+
+## Documentation
+
+Start with [`docs/architecture/overview.md`](docs/architecture/overview.md). Then read [`docs/architecture/roadmap.md`](docs/architecture/roadmap.md).
+
+## Credits
+
+PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).
