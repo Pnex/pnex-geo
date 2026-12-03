@@ -1,4 +1,5 @@
 mod compare;
+mod map;
 mod overview;
 mod search;
 

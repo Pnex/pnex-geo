@@ -83,6 +83,10 @@ The details are in [`docs/journal/`](docs/journal/).
 - `/v1/place` and `/v1/reverse`, with the coarse reverse, `lang` and `Accept-Language`.
 - The Build of Belgium: ingest of all the sources, then the index.
 
+- A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, and a page that compares two servers. See [`docs/architecture/ui.md`](docs/architecture/ui.md).
+
+<p align="center"><img src="assets/ui-search.jpg" alt="The Search page of the Dashboard: a reverse request on the Grand-Place of Brussels, with the results on a map" width="800"></p>
+
 Not yet: `/v1/search`, `/v1/autocomplete` and `/v1/search/structured`. They need the address parser. See the [roadmap](docs/architecture/roadmap.md).
 
 ## Documentation

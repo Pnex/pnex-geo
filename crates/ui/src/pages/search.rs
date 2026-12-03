@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
+use super::map::Map;
 use super::{FeatureTable, JsonBlock, PageHeader, enc};
 use crate::{api, ui};
 
@@ -9,14 +10,14 @@ use crate::{api, ui};
 pub fn Search() -> Element {
     let mut reverse = use_signal(|| true);
     let ids = use_signal(|| "whosonfirst:locality:101748101".to_string());
-    let lat = use_signal(|| "50.8466".to_string());
-    let lon = use_signal(|| "4.3528".to_string());
+    let mut lat = use_signal(|| "50.8466".to_string());
+    let mut lon = use_signal(|| "4.3528".to_string());
     let size = use_signal(|| "10".to_string());
     let layers = use_signal(String::new);
     let mut result = use_signal(|| None::<Result<api::Response, String>>);
     let mut busy = use_signal(|| false);
 
-    let send = move |_| {
+    let send = move || {
         let path = if reverse() {
             let mut p = format!(
                 "/v1/reverse?point.lat={}&point.lon={}&size={}",
@@ -69,8 +70,19 @@ pub fn Search() -> Element {
                 Field { label: t!("search-ids"), value: ids }
             }
             div { class: "mt-4",
-                button { class: ui::BTN_PRIMARY, disabled: busy(), onclick: send, {t!("search-send")} }
+                button { class: ui::BTN_PRIMARY, disabled: busy(), onclick: move |_| send(), {t!("search-send")} }
             }
+        }
+        Map {
+            body: result().and_then(|r| r.ok()).map(|r| r.body),
+            point: if reverse() { lat().parse().ok().zip(lon().parse().ok()) } else { None },
+            center: (50.8466, 4.3528),
+            on_pick: move |(a, o): (f64, f64)| {
+                lat.set(format!("{a:.6}"));
+                lon.set(format!("{o:.6}"));
+                reverse.set(true);
+                send();
+            },
         }
         match result() {
             None => rsx! {},
