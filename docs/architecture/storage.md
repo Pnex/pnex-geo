@@ -8,7 +8,7 @@
 
 ## 1. Summary
 
-S3 is the storage backend of pelias-rust. The Bucket keeps the sources, the Places tables and the Artifacts. `geo run` reads the Artifact from S3 and does not need a local copy. A Cache in memory and on disk keeps the Artifact blocks that the queries read. The operator sets the Cache size with env vars, and the server selects a Cache mode from these sizes at start.
+S3 is the storage backend of pnex-geo. The Bucket keeps the sources, the Places tables and the Artifacts. `geo run` reads the Artifact from S3 and does not need a local copy. A Cache in memory and on disk keeps the Artifact blocks that the queries read. The operator sets the Cache size with env vars, and the server selects a Cache mode from these sizes at start.
 
 ## 2. Concepts
 
@@ -99,7 +99,7 @@ sequenceDiagram
 
 ### 3.3 Change of dataset version
 
-In Pelias, a new dataset needs a new Elasticsearch index, then a change of the index aliases. In pelias-rust, a new dataset is a new Artifact key. Two ways change the version, and neither needs an alias:
+In Pelias, a new dataset needs a new Elasticsearch index, then a change of the index aliases. In pnex-geo, a new dataset is a new Artifact key. Two ways change the version, and neither needs an alias:
 
 | Way | What the operator changes | Effect |
 |---|---|---|
@@ -202,7 +202,8 @@ GEO_ARTIFACT=file:///srv/geo-2026-W49.tar geo run
 | `places/<week>/<partition>/part-*.parquet` | Places table | `places` Stage |
 | `stages/<stage>/<stage key>/…` | Stage outputs | each Stage (`build.md` D25) |
 | `builds/<week>/manifest.json`, `builds/<week>/lock` | Build manifest, Build lock | each `geo` build command |
-| `artifacts/geo-<week>.tar` | Artifact | `index-build` Stage |
+| `artifacts/geo-<week>.tar` | Artifact of PNeX Pelias | `index-build` Stage |
+| `artifacts/valhalla-<week>.tar` | Artifact of PNeX Valhalla | `valhalla-extract` Stage (`routing.md` §6.3) |
 | `artifacts/geo-<week>.torrent` | torrent file | `publish` Stage |
 | `sources/libpostal/<version>/…` | libpostal model, input of the Artifact | `fetch-libpostal` Stage |
 | `latest.json` | last Artifact: key, sha256, magnet | `publish` Stage |

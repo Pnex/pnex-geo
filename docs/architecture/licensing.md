@@ -55,7 +55,7 @@ The Build never merges two Places of different Partitions into one Place. The De
 |---|---|---|
 | Partition `odbl` | ODbL 1.0 | share-alike, attribution "© OpenStreetMap contributors" |
 | Partition `open` | each source license | attribution per source in the Attribution file |
-| Code of pelias-rust | MIT OR Apache-2.0 (proposed) | notice |
+| Code of pnex-geo | MIT OR Apache-2.0 (proposed) | notice |
 
 An operator who serves the API must show the OSM credit. The OSM credit is "© OpenStreetMap contributors". The operator must also show the credit of each `open` source. Each `/v1/*` response gives these credits in `geocoding.attribution`, as Pelias does.
 

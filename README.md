@@ -7,24 +7,19 @@
   </a>
 </p>
 
-<p align="center">
-  <img src="assets/logo.svg" width="88" alt="PNeX Pelias logo">
-</p>
+<h1 align="center">PNeX Geo</h1>
 
-<h1 align="center">PNeX Pelias</h1>
-
-<h3 align="center">Your addresses. Your server. One binary.</h3>
+<h3 align="center">Your addresses and your routes. Your server. One binary.</h3>
 
 <p align="center">
-  A geocoder in Rust with the Pelias API.<br>
-  One process and one file on S3. No Elasticsearch.<br>
-  An open-source product of <a href="https://pnex.io">PNeX</a>.
+  Two open-source products of <a href="https://pnex.io">PNeX</a>, from one repository.<br>
+  Each one is one process and one file on S3.
 </p>
 
 <p align="center">
   <a href="https://www.rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2024-orange?logo=rust"></a>
   <a href="#status"><img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-yellow"></a>
-  <a href="#parity-with-pelias"><img alt="Pelias API" src="https://img.shields.io/badge/API-Pelias%20%2Fv1-blue"></a>
+  <a href="#products"><img alt="APIs: Pelias and Valhalla" src="https://img.shields.io/badge/API-Pelias%20%7C%20Valhalla-blue"></a>
 </p>
 
 <p align="center">
@@ -39,18 +34,31 @@
 > [!WARNING]
 > **In development.** The numbers below are early. We took them on a laptop, with the Belgium data. The load tool and both servers shared the machine. The reference test will use a dedicated VM. The first results are very good.
 
-## What it is
+## Products
 
-PNeX Pelias is a new geocoder. It reads open data and finds addresses and places. It keeps the HTTP API of [Pelias](https://github.com/pelias), so the clients of Pelias still work.
+| Product | What it does | API | Status |
+|---|---|---|---|
+| [**PNeX Pelias**](#pnex-pelias) | Finds addresses and places (geocoder) | [Pelias](https://github.com/pelias) `/v1/*` | in development |
+| [**PNeX Valhalla**](#pnex-valhalla) | Calculates routes, matrices and isochrones | [Valhalla](https://github.com/valhalla/valhalla) | design |
+
+Both products share the storage on S3, the weekly Build and the deployment. Each product has its own file on S3 and its own server.
+
+## PNeX Pelias
+
+<p align="center">
+  <img src="assets/logo.svg" width="88" alt="PNeX Pelias logo">
+</p>
+
+PNeX Pelias is a new geocoder. One process and one file on S3. No Elasticsearch. It reads open data and finds addresses and places. It keeps the HTTP API of [Pelias](https://github.com/pelias), so the clients of Pelias still work.
 
 - **Build**: each week, `task build` reads OpenStreetMap, OpenAddresses and Who's On First. It writes one Artifact for S3 and a torrent.
 - **Run**: `geo run` serves the API from that Artifact. One process does the work of the Pelias services and of Elasticsearch.
 
 PNeX Pelias is part of the PNeX vision. Your sources, your server, your data: a team can host it alone, on a small machine, from open data.
 
-## Status
+### Status
 
-### Speed and memory (Belgium)
+#### Speed and memory (Belgium)
 
 | | Pelias | PNeX Pelias | Gain |
 |---|---|---|---|
@@ -62,7 +70,7 @@ PNeX Pelias is part of the PNeX vision. Your sources, your server, your data: a 
 | Index size | 3.0 GiB (Elasticsearch) | 3.6 GiB (tantivy) | — |
 | Server start | — | 0.9 s | — |
 
-### Parity with Pelias
+#### Parity with Pelias
 
 We compare each route with a running Pelias on the same data. The goal is the same response, field by field.
 
@@ -78,7 +86,7 @@ The other `/v1/reverse` responses differ only on ties. Two places are at the sam
 
 The details are in [`docs/journal/`](docs/journal/).
 
-### What works today
+#### What works today
 
 - `/v1/place` and `/v1/reverse`, with the coarse reverse, `lang` and `Accept-Language`.
 - The Build of Belgium: ingest of all the sources, then the index.
@@ -86,7 +94,7 @@ The details are in [`docs/journal/`](docs/journal/).
 - A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, a page that compares two servers and the API reference. See [`docs/architecture/ui.md`](docs/architecture/ui.md).
 - An OpenAPI 3.1 document at `/v1/openapi.json`. The Dashboard shows it and gives its download.
 
-### The Dashboard
+#### The Dashboard
 
 A reverse request on the Grand-Place of Brussels. A click on the map sends a new request for that point.
 
@@ -104,10 +112,16 @@ The API page shows each route and gives the JSON file:
 
 Not yet: `/v1/search`, `/v1/autocomplete` and `/v1/search/structured`. They need the address parser. See the [roadmap](docs/architecture/roadmap.md).
 
+## PNeX Valhalla
+
+PNeX Valhalla is a routing service with the Valhalla API. The binary links the Valhalla library. The server downloads one file from S3 to a temporary volume, then serves `/route`, `/sources_to_targets`, `/isochrone` and the map matching routes. It needs no other service and no database.
+
+Status: design. See [`docs/architecture/routing.md`](docs/architecture/routing.md).
+
 ## Documentation
 
 Start with [`docs/architecture/overview.md`](docs/architecture/overview.md). Then read [`docs/architecture/roadmap.md`](docs/architecture/roadmap.md).
 
 ## Credits
 
-PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. The licenses of the code that we port or ship are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).
+PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. PNeX Valhalla links the Valhalla library (MIT). It is not part of the Valhalla project, and Valhalla does not endorse it. The licenses of the code that we port or ship are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).

@@ -8,7 +8,7 @@
 
 ## 1. Summary
 
-Each week, one Build gives one Artifact and one Places table. `geo publish` puts them in the Bucket and makes a torrent. The S3 object is a web seed of the torrent, so the torrent always has one source. Any person can serve the Artifact from S3 or from the downloaded file without a change.
+Each week, one Build gives one Artifact per Product and one Places table. `geo publish` puts them in the Bucket and makes a torrent. The S3 object is a web seed of the torrent, so the torrent always has one source. Any person can serve the Artifact from S3 or from the downloaded file without a change.
 
 ## 2. Concepts
 

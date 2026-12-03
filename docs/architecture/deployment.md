@@ -9,12 +9,12 @@
 
 ## 1. Summary
 
-pelias-rust has two container images: one for the Run and one for the Build. The Run image contains only the `geo` binary. The Build image adds the external tools. The target platforms are Kubernetes, and Docker on a VM. The two platforms use the same images and the same env vars.
+pnex-geo has two container images: one for the Run and one for the Build. The Run image contains only the `geo` binary. The Build image adds the external tools. The target platforms are Kubernetes, and Docker on a VM. The two platforms use the same images and the same env vars.
 
 ## 2. Concepts
 
-- **Run image**: the image of the Run. It contains the static `geo` binary with libpostal linked, and nothing else.
-- **Build image**: the Toolbox image of `build.md` §2. It contains `geo`, `osmium-tool`, `imdl`, Node.js, `pelias/acceptance-tests` and the `Taskfile.yml`.
+- **Run image**: the image of the Run. It contains the static `geo` binary with libpostal and Valhalla linked, and nothing else.
+- **Build image**: the Toolbox image of `build.md` §2. It contains `geo`, `osmium-tool`, the Valhalla tools, `imdl`, Node.js, `pelias/acceptance-tests` and the `Taskfile.yml`.
 - **Build pool**: the Kubernetes nodes of the Build. They have a large local NVMe and scale to zero between two Builds.
 - **Artifact change**: a new value of `GEO_ARTIFACT`, or a new key in the Channel (`storage.md` §3.3).
 
@@ -42,7 +42,7 @@ One `Dockerfile` with three targets:
 |---|---|---|---|
 | `builder` | Rust image | compile `geo` and libpostal (static link) | not published |
 | `run` | `gcr.io/distroless/cc` or `scratch` | `geo` only | Run |
-| `build` | Debian slim | `geo`, `osmium-tool`, `imdl`, Node.js, `acceptance-tests`, `task` | Build |
+| `build` | Debian slim | `geo`, `osmium-tool`, Valhalla tools, `imdl`, Node.js, `acceptance-tests`, `task` | Build |
 
 - The Run image has no shell and no package manager. Thus it has a small attack surface and a small size.
 - The libpostal model is not in the Run image: it is in the Artifact (`overview.md` D42).

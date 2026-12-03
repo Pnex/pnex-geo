@@ -76,6 +76,7 @@ flowchart LR
 | `index-build` | `geo` (tantivy) | Places table | Index per Partition | Partition |
 | `gate` | `acceptance-tests` (Node.js) | Index | test report | — |
 | `publish` | `geo`, `imdl` | Artifact | S3 objects, torrent | — |
+| `valhalla-tiles`, `valhalla-extract`, `routing-gate` | Valhalla tools, `geo` | planet of the Week | Artifact of PNeX Valhalla (`routing.md` §3.1) | — |
 
 - `osm-update` applies the daily diffs to the last planet in the Bucket. It is faster than an 89 GB download each Week. Each 4 weeks, `fetch-osm` gets a full planet again.
 - `osm-filter` keeps only the objects with a name, an address, or a highway tag. The Rust parse then reads a much smaller file.

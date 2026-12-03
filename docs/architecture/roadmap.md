@@ -42,6 +42,7 @@ flowchart LR
 | Licensing | legal check, Allowlist approval, code license | `licensing.md` §7 |
 | Build pipeline | Stage measures on France, WOF source, Build machine | `build.md` §7 |
 | Deployment | Dockerfile and manifests with the first code, registry and cluster choice | `deployment.md` §7 |
+| Routing (PNeX Valhalla) | Oracle and prototype on Belgium, `routing` crate | `routing.md` §7 |
 | UI | Dashboard in the binary, basemap, Placeholder and interpolation Tools | `ui.md` §7 |
 
 ## 4. Open choices for the user
@@ -52,4 +53,4 @@ flowchart LR
 - WOF source: old SQLite files or git repositories.
 - Overture addresses next to OA, or in place of OA.
 - Road classes of the Road index, and the test set of real Traces.
-- Name of the project and of the binary.
+- Name of the binary.

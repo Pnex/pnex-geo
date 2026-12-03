@@ -1,4 +1,4 @@
-# Run
+# Run (PNeX Pelias)
 
 | Topic | Doc |
 |---|---|
@@ -9,7 +9,7 @@
 
 ## 1. Summary
 
-`geo run` gives the Pelias `/v1/*` API from one Artifact. The Pelias API calls six other parts: `elasticsearch libpostal parser placeholder pip-service interpolation`. `geo run` does all their work in one process. The output must stay the same as Pelias (D2), so the Pelias clients and test tools work without change. The reference for each behaviour is the Pelias code, recorded in the analysis journal. One extension, the Road reverse, corrects a Pelias fault on motorways (§3.5).
+This doc is about the Run of PNeX Pelias. The Run of PNeX Valhalla is in `routing.md`. `geo run` gives the Pelias `/v1/*` API from one Artifact. The Pelias API calls six other parts: `elasticsearch libpostal parser placeholder pip-service interpolation`. `geo run` does all their work in one process. The output must stay the same as Pelias (D2), so the Pelias clients and test tools work without change. The reference for each behaviour is the Pelias code, recorded in the analysis journal. One extension, the Road reverse, corrects a Pelias fault on motorways (§3.5).
 
 ## 2. Concepts
 
