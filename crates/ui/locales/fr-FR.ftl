@@ -1,0 +1,58 @@
+app-title = PNeX Pelias
+common-close = Fermer
+shell-menu = Menu
+shell-dev = En développement
+nav-overview = Vue d'ensemble
+nav-group-explore = Explorer
+nav-search = Recherche
+nav-compare = Comparer
+theme-label = Thème
+theme-light = Clair
+theme-dark = Sombre
+theme-auto = Automatique
+language-label = Langue
+
+overview-title = Vue d'ensemble
+overview-intro = Ce tableau de bord regroupe les outils que la stack Pelias classique répartit entre plusieurs services.
+overview-server = Serveur
+overview-server-ok = Répond
+overview-server-down = Ne répond pas
+overview-tools = Outils
+overview-tool-search = Envoyer une requête à /v1/place ou /v1/reverse et lire le résultat.
+overview-tool-compare = Envoyer la même requête à deux serveurs et voir les différences.
+overview-pelias-tool = Outil Pelias
+overview-coming = Pas encore : la démo de Placeholder, la démo d'interpolation et la documentation de l'API.
+
+search-title = Recherche
+search-place = Lieu
+search-reverse = Inverse
+search-ids = Gids, séparés par des virgules
+search-lat = Latitude
+search-lon = Longitude
+search-size = Nombre
+search-layers = Couches
+search-layers-help = Par exemple : address,venue ou locality. Vide : les valeurs par défaut de la route.
+search-send = Envoyer
+search-results = { $count ->
+    [one] 1 résultat
+   *[other] { $count } résultats
+} en { $ms } ms
+search-empty = Aucun résultat.
+search-json = Réponse (JSON)
+col-label = Libellé
+col-layer = Couche
+col-source = Source
+col-distance = Distance (km)
+col-confidence = Confiance
+col-gid = Gid
+
+compare-title = Comparer
+compare-a = Serveur A
+compare-b = Serveur B
+compare-request = Requête
+compare-request-help = Un chemin avec ses paramètres, par exemple /v1/reverse?point.lat=50.85&point.lon=4.35
+compare-send = Comparer
+compare-same = Réponses identiques
+compare-different = Réponses différentes
+compare-features-same = Mêmes Features dans un autre ordre
+compare-error = La requête a échoué : { $error }

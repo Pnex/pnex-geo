@@ -2,7 +2,7 @@
 
 | Topic | Doc |
 |---|---|
-| Domains | `data-model.md`, `run.md`, `storage.md`, `ingestion.md`, `build.md`, `distribution.md`, `licensing.md`, `deployment.md` |
+| Domains | `data-model.md`, `run.md`, `storage.md`, `ingestion.md`, `build.md`, `distribution.md`, `licensing.md`, `deployment.md`, `ui.md` |
 | Next steps | `roadmap.md` |
 | Pelias repositories | `docs/journal/2026-12-03-pelias-inventory.md` |
 

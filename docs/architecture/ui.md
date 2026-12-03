@@ -1,0 +1,69 @@
+# UI
+
+| Topic | Doc |
+|---|---|
+| Lexicon | `overview.md` §2 |
+| Routes of the Run | `run.md` |
+| Pelias tools with a page | `docs/journal/2026-12-03-pelias-inventory.md` |
+
+## 1. Summary
+
+The Dashboard is the web interface of PNeX Pelias. It puts in one place the tools that the Pelias stack spreads over several services. It is for the team that operates the Run and for the developers who check the parity. It has no login for now. It uses the shell and the design system of the PNeX front, so the two products look the same.
+
+## 2. Concepts
+
+- **Dashboard**: the web interface in `crates/ui`. Dioxus 0.7 makes it, with client-side rendering (WebAssembly).
+- **Shell**: the sidebar with the PNeX logo, the menu, the theme switch and the language switch.
+- **Tool**: one page of the Dashboard that replaces one Pelias page or one Pelias application.
+- **Server B**: the second server of the Compare Tool, for example the Oracle at `http://127.0.0.1:4000`.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    browser[Browser] -->|/ui| run[Run]
+    browser -->|/v1/*| run
+    browser -->|/v1/*, Compare only| b[Server B]
+```
+
+## 3. Operation
+
+The Run serves the files of the Dashboard at `/ui`. An unknown path under `/ui` gets `index.html`, because the routes of the Dashboard are client-side. The Dashboard sends its requests to the same origin, thus it needs no CORS. The Compare Tool also sends each request to Server B. Server B must accept CORS: the Pelias API does.
+
+| Tool | Route | Pelias page that it replaces |
+|---|---|---|
+| Overview | `/ui/` | none: the state of the server and the list of the Tools |
+| Search | `/ui/search` | the demo of `pelias/leaflet-plugin`, for `/v1/place` and `/v1/reverse` |
+| Compare | `/ui/compare` | `pelias/compare` |
+
+The theme can be light, dark or automatic. The language can be French or English. The browser keeps the two choices in `localStorage` (`pnex.theme`, `pnex.locale`), with the same keys as the PNeX front.
+
+## 4. Requirements
+
+1. Each text of the Dashboard must come from `crates/ui/locales/*.ftl`, in French and in English.
+2. The Dashboard must use the tokens and the primitives of the PNeX design system (`crates/ui/src/ui.rs`, `crates/ui/style/`).
+3. A menu entry must exist only if its route works on the Run.
+4. The Dashboard must work without a login.
+
+## 5. Decisions
+
+- **D47 Dashboard in Dioxus, served by the Run**: the Dashboard is a Dioxus client-side application at `/ui`. It copies the PNeX shell and design system.
+
+## 6. Interfaces
+
+| Item | Value |
+|---|---|
+| CSS | `cd crates/ui && bun install && bun run css:build` → `assets/tailwind.css` (Tailwind 4.3.3) |
+| Web build | `cd crates/ui && ~/.cargo/bin/dx build --platform web --release` → `target/dx/ui/release/web/public` |
+| Serve with the Dashboard | `GEO_UI_DIR=<public folder> serve <index dir> <importPlace> <wof.db>...` |
+| Development | `dx serve` in `crates/ui`: it sends `/v1/` and `/health/` to `127.0.0.1:4001` |
+
+## 7. Remaining work
+
+- Put the Dashboard files in the `geo` binary, so that the Run stays one file.
+- Add a map to the Search Tool (maplibre-gl, as `map_viewer.rs` of the PNeX front).
+- Add the Tools of the Placeholder demo and of the interpolation demo when their routes exist.
+- Add the API documentation page and `/attribution`.
+- Choose a login before a public deployment of the Dashboard.

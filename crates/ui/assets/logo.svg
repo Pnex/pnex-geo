@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="PNeX Pelias logo">
+  <title>PNeX Pelias</title>
+  <!-- Map pin -->
+  <path d="M64 8C40.8 8 22 26.8 22 50c0 30.5 35.2 64.6 39.3 68.5a3.9 3.9 0 0 0 5.4 0C70.8 114.6 106 80.5 106 50 106 26.8 87.2 8 64 8z" fill="#1d1d1f"/>
+  <!-- Pnex cross -->
+  <g stroke="#E44628" stroke-width="9" stroke-linecap="butt">
+    <line x1="44" y1="30" x2="84" y2="70"/>
+    <line x1="84" y1="30" x2="44" y2="70"/>
+  </g>
+  <!-- The point -->
+  <circle cx="64" cy="50" r="9" fill="#4FC3DC" stroke="#1d1d1f" stroke-width="3"/>
+</svg>

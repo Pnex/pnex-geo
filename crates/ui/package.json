@@ -1,0 +1,11 @@
+{
+  "name": "pnex-pelias-ui-css",
+  "private": true,
+  "scripts": {
+    "css:build": "tailwindcss -i style/tailwind.css -o assets/tailwind.css"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.3",
+    "tailwindcss": "4.3.3"
+  }
+}

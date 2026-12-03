@@ -1,0 +1,223 @@
+//! Routes and shell: the PNeX sidebar (brand, task groups, footer), with no login and no organization.
+
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+use crate::pages::{Compare, Overview, Search};
+use crate::{i18n, icons, theme, ui};
+
+#[derive(Clone, Debug, PartialEq, Routable)]
+#[rustfmt::skip]
+pub enum Route {
+    #[layout(Shell)]
+        #[route("/")]
+        Overview {},
+        #[route("/search")]
+        Search {},
+        #[route("/compare")]
+        Compare {},
+}
+
+#[component]
+fn Shell() -> Element {
+    let mut drawer = use_signal(|| false);
+    rsx! {
+        div { class: "min-h-screen bg-ground text-ink",
+            if drawer() {
+                div { class: "fixed inset-0 z-50 lg:hidden",
+                    div {
+                        class: "pnex-backdrop-in fixed inset-0 bg-ink/55 dark:bg-black/60",
+                        onclick: move |_| drawer.set(false),
+                    }
+                    div { class: "pnex-drawer-in fixed inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-rail",
+                        div { class: "flex h-16 items-center justify-between px-4",
+                            Brand {}
+                            button {
+                                class: "inline-flex h-10 w-10 items-center justify-center rounded-md text-slate hover:bg-surface hover:text-ink",
+                                aria_label: t!("common-close"),
+                                onclick: move |_| drawer.set(false),
+                                icons::X { class: "h-6 w-6" }
+                            }
+                        }
+                        div { class: "flex-1 min-h-0 overflow-y-auto px-3 py-4",
+                            Nav { on_navigate: move |_| drawer.set(false) }
+                        }
+                        Footer {}
+                    }
+                }
+            }
+            div { class: "hidden lg:fixed lg:inset-y-0 lg:flex lg:w-64 lg:flex-col lg:bg-rail lg:border-r lg:border-line",
+                div { class: "flex h-16 items-center justify-center px-3", Brand {} }
+                div { class: "flex-1 min-h-0 overflow-y-auto px-3 py-4",
+                    Nav { on_navigate: |_| {} }
+                }
+                Footer {}
+            }
+            div { class: "lg:pl-64",
+                div { class: "sticky top-0 z-40 flex h-16 items-center gap-3 border-b border-line bg-surface px-4 lg:hidden",
+                    button {
+                        class: "inline-flex h-10 w-10 items-center justify-center rounded-md text-slate hover:bg-gray-100 hover:text-ink",
+                        aria_label: t!("shell-menu"),
+                        onclick: move |_| drawer.set(true),
+                        icons::Menu { class: "h-6 w-6" }
+                    }
+                    Brand {}
+                }
+                main { class: "mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8", Outlet::<Route> {} }
+            }
+        }
+    }
+}
+
+/// The PNeX logo (white variant on the night theme) and the product name.
+#[component]
+fn Brand() -> Element {
+    rsx! {
+        Link { to: Route::Overview {}, class: "flex items-center gap-2",
+            img {
+                src: asset!("/assets/logo.png"),
+                alt: "PNeX",
+                class: "h-8 w-auto dark:hidden",
+            }
+            img {
+                src: asset!("/assets/logo-light.png"),
+                alt: "PNeX",
+                class: "hidden h-8 w-auto dark:block",
+            }
+            span { class: "text-base font-semibold text-ink", "Pelias" }
+        }
+    }
+}
+
+#[component]
+fn Nav(on_navigate: EventHandler<()>) -> Element {
+    let route = use_route::<Route>();
+    rsx! {
+        nav { class: "space-y-4",
+            NavItem {
+                to: Route::Overview {},
+                label: t!("nav-overview"),
+                active: route == Route::Overview {},
+                icon: rsx! {
+                    icons::Home { class: "h-5 w-5 shrink-0 text-slate" }
+                },
+                on_navigate,
+            }
+            div { class: "space-y-0.5",
+                div { class: "flex items-center gap-3 px-3 py-2 text-sm font-semibold text-ink",
+                    icons::Compass { class: "h-5 w-5 shrink-0 text-slate" }
+                    span { {t!("nav-group-explore")} }
+                }
+                NavItem {
+                    to: Route::Search {},
+                    label: t!("nav-search"),
+                    active: route == Route::Search {},
+                    on_navigate,
+                }
+                NavItem {
+                    to: Route::Compare {},
+                    label: t!("nav-compare"),
+                    active: route == Route::Compare {},
+                    on_navigate,
+                }
+            }
+        }
+    }
+}
+
+/// One menu entry. The active child entry carries the cross of the logo, the "you are here" mark.
+#[component]
+fn NavItem(
+    to: Route,
+    label: String,
+    active: bool,
+    icon: Option<Element>,
+    on_navigate: EventHandler<()>,
+) -> Element {
+    let class = match (active, icon.is_some()) {
+        (true, true) => {
+            "relative flex w-full items-center gap-3 rounded-md py-2 px-3 text-sm font-semibold bg-surface text-ink shadow-[0_0_0_1px_var(--color-line)]"
+        }
+        (false, true) => {
+            "relative flex w-full items-center gap-3 rounded-md py-2 px-3 text-sm text-ink hover:bg-surface"
+        }
+        (true, false) => {
+            "relative flex w-full items-center rounded-md py-1.5 pl-11 pr-3 text-sm font-semibold bg-surface text-ink shadow-[0_0_0_1px_var(--color-line)]"
+        }
+        (false, false) => {
+            "relative flex w-full items-center rounded-md py-1.5 pl-11 pr-3 text-sm text-ink hover:bg-surface"
+        }
+    };
+    rsx! {
+        Link {
+            to,
+            class,
+            aria_current: if active { "page" } else { "false" },
+            onclick: move |_| on_navigate.call(()),
+            if active && icon.is_none() {
+                svg {
+                    class: "absolute left-5 top-1/2 h-2.5 w-2.5 -translate-y-1/2",
+                    view_box: "0 0 10 10",
+                    "aria-hidden": "true",
+                    path {
+                        d: "M1 1l8 8M9 1L1 9",
+                        stroke: "var(--color-mark)",
+                        "stroke-width": "2",
+                        "stroke-linecap": "round",
+                    }
+                }
+            }
+            if let Some(icon) = icon {
+                {icon}
+            }
+            span { class: "truncate", "{label}" }
+        }
+    }
+}
+
+/// Theme and language, then the state of the product.
+#[component]
+fn Footer() -> Element {
+    let mut pref = use_signal(theme::current);
+    let lang = i18n::current();
+    let segment = |on: bool| {
+        if on {
+            "flex-1 rounded px-2 py-1 text-xs font-medium bg-surface text-ink shadow-[0_0_0_1px_var(--color-line)]"
+        } else {
+            "flex-1 rounded px-2 py-1 text-xs font-medium text-slate hover:text-ink"
+        }
+    };
+    rsx! {
+        div { class: "space-y-3 border-t border-line px-3 py-4",
+            div {
+                div { class: "mb-1 text-xs text-slate", {t!("theme-label")} }
+                div { class: "flex gap-1 rounded-md bg-gray-100 p-0.5", role: "radiogroup",
+                    for (value , key) in [("light", "theme-light"), ("dark", "theme-dark"), ("auto", "theme-auto")] {
+                        button {
+                            key: "{value}",
+                            class: segment(pref() == value),
+                            role: "radio",
+                            aria_checked: if pref() == value { "true" } else { "false" },
+                            onclick: move |_| {
+                                theme::apply(value);
+                                pref.set(theme::normalize(value));
+                            },
+                            {t!(key)}
+                        }
+                    }
+                }
+            }
+            label { class: "block",
+                span { class: "mb-1 block text-xs text-slate", {t!("language-label")} }
+                select {
+                    class: ui::INPUT,
+                    value: "{lang}",
+                    onchange: move |e| i18n::set(&e.value()),
+                    option { value: "fr-FR", "Français" }
+                    option { value: "en-US", "English" }
+                }
+            }
+            ui::StateMark { state: ui::State::Warn, label: t!("shell-dev") }
+        }
+    }
+}

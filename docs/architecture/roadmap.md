@@ -42,6 +42,7 @@ flowchart LR
 | Licensing | legal check, Allowlist approval, code license | `licensing.md` §7 |
 | Build pipeline | Stage measures on France, WOF source, Build machine | `build.md` §7 |
 | Deployment | Dockerfile and manifests with the first code, registry and cluster choice | `deployment.md` §7 |
+| UI | Dashboard in the binary, map, Placeholder and interpolation Tools | `ui.md` §7 |
 
 ## 4. Open choices for the user
 
