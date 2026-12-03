@@ -1,0 +1,54 @@
+# Roadmap
+
+| Topic | Doc |
+|---|---|
+| Lexicon and phases | `overview.md` §2, D3 |
+
+## 1. Summary
+
+This page says what comes next. It does not tell what is done: git keeps that. Each domain has one line and a link to the "Remaining work" section of its doc. The order of the phases follows D3: Oracle, then ingest, then Run.
+
+## 2. Phases
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    p0[P0 Oracle] --> p1[P1 Ingest]
+    p1 --> p2[P2 Run]
+    p2 --> p3[P3 Publish]
+    p3 --> p4[P4 Quality]
+```
+
+| Phase | Content | Exit test |
+|---|---|---|
+| P0 Oracle | Run Pelias (`pelias/docker`, project `belgium`) on Belgium. Record the `acceptance-tests` pass rate. Dump the Elasticsearch index to NDJSON. | dump and pass rate in `docs/journal/` |
+| P1 Ingest | WOF, Admin lookup, OA, OSM, Geonames, in the order of `ingestion.md` D19. | Same Places as the Oracle per Source (`compare_wof` for WOF), all differences explained |
+| P2 Run | Build the Index from the Places table. Port the Analyzers, the Parser and the Coarse geocoder. Then `/v1/place`, `search`, `autocomplete`, `reverse`, `structured`. Read from S3 with the Cache. | pass rate ≥ Oracle, p95 measured per Cache mode |
+| P3 Publish | Artifact format, `publish` Stage, torrent, Feed, Gate, weekly Build. | one public Week |
+| P4 Quality | interpolation, languages, regions, Road reverse (`run.md` §3.5). | pass rate higher than the Oracle, Road reverse test set passes |
+
+## 3. Domains
+
+| Domain | Next | Doc |
+|---|---|---|
+| Storage and Cache | `blocks` mode benchmark, `foyer` check | `storage.md` §7 |
+| Run | Analyzers, Parser port, libpostal binding | `run.md` §7 |
+| Data model | WOF layers, OSM popularity | `data-model.md` §6 |
+| Ingestion | deduplication rule, Overture as a Source | `ingestion.md` §7 |
+| Distribution | public Bucket, files per region | `distribution.md` §7 |
+| Licensing | legal check, Allowlist approval, code license | `licensing.md` §7 |
+| Build pipeline | Stage measures on France, WOF source, Build machine | `build.md` §7 |
+| Deployment | Dockerfile and manifests with the first code, registry and cluster choice | `deployment.md` §7 |
+
+## 4. Open choices for the user
+
+- S3 provider of the public Bucket.
+- Allowlist entries and code license (`licensing.md` §7).
+- Cloud provider of the Build machine, registry and Kubernetes cluster.
+- WOF source: old SQLite files or git repositories.
+- Overture addresses next to OA, or in place of OA.
+- Road classes of the Road index, and the test set of real Traces.
+- Name of the project and of the binary.

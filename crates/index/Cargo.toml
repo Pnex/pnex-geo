@@ -1,0 +1,16 @@
+[package]
+name = "index"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+analysis = { path = "../analysis" }
+isocountry = "0.3"
+model = { path = "../model" }
+serde_json.workspace = true
+tantivy = "0.27"
+
+[dev-dependencies]
+geo-types.workspace = true
+places = { path = "../places" }

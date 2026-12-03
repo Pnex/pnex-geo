@@ -1,0 +1,191 @@
+//! The polyline file (`0sv`) of the street layer: port of `missinglink/pbf streets`
+//! (`command/street_merge.go`, `handler/streets.go`), as `pelias/polylines` executes it.
+//!
+//! The named ways with a main `highway` value are joined per lowercase name, then each
+//! line is `{polyline, precision 6}\0{name}`, sorted by name.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+use std::path::Path;
+
+use osmpbf::Element;
+
+/// `tags.Highway()`.
+const HIGHWAY: &[&str] = &["motorway", "trunk", "primary", "secondary", "residential", "service", "tertiary", "road"];
+
+/// `0.0005` degree, about 55 m.
+const TOLERANCE: f64 = 0.0005;
+
+struct Street {
+    name: String,
+    path: Vec<[f64; 2]>,
+}
+
+/// Reads the PBF and writes the polyline file. Returns the number of lines.
+pub fn write(pbf: &Path, mut out: impl Write) -> Result<u64, osmpbf::Error> {
+    let streets = join(read(pbf)?);
+    let mut n = 0;
+    for s in streets.iter().filter(|s| !s.name.is_empty()) {
+        // An empty name gives no Place in `pelias/polylines`: the line is not written.
+        writeln!(out, "{}\0{}", encode(&s.path), s.name)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn read(pbf: &Path) -> Result<Vec<Street>, osmpbf::Error> {
+    let parts = crate::par::pbf_blocks(pbf, |block| {
+        let mut ways: Vec<(i64, String, Vec<i64>)> = Vec::new();
+        for e in block.elements() {
+            if let Element::Way(w) = e {
+                // Go map: a duplicate key keeps the last value. The filter reads the raw tags.
+                let tags: HashMap<&str, &str> = w.tags().collect();
+                let Some(name) = tags.get("name") else { continue };
+                if tags.get("highway").is_some_and(|h| HIGHWAY.contains(h)) {
+                    ways.push((w.id(), name.trim().to_owned(), w.refs().collect()));
+                }
+            }
+        }
+        ways
+    })?;
+    let mut ways: Vec<(i64, String, Vec<i64>)> = parts.into_iter().flatten().collect();
+    let mask: HashSet<i64> = ways.iter().flat_map(|w| w.2.iter().copied()).collect();
+    let parts = crate::par::pbf_blocks(pbf, |block| {
+        let mut out = Vec::new();
+        let mut keep = |id: i64, lon: f64, lat: f64| {
+            if mask.contains(&id) {
+                out.push((id, [sqlite_text(lon), sqlite_text(lat)]));
+            }
+        };
+        for e in block.elements() {
+            match e {
+                Element::Node(n) => keep(n.id(), n.lon(), n.lat()),
+                Element::DenseNode(n) => keep(n.id(), n.lon(), n.lat()),
+                _ => {}
+            }
+        }
+        out
+    })?;
+    let nodes: HashMap<i64, [f64; 2]> = parts.into_iter().flatten().collect();
+    ways.sort_by_key(|w| w.0);
+    // The SQL JOIN drops the missing nodes. A way with 0 or 1 node left is dropped.
+    Ok(ways
+        .into_iter()
+        .map(|(_, name, refs)| Street { name, path: refs.iter().filter_map(|r| nodes.get(r).copied()).collect() })
+        .filter(|s| s.path.len() > 1)
+        .collect())
+}
+
+/// The coordinates pass through SQLite text (`%!.15g`): 15 significant digits.
+fn sqlite_text(x: f64) -> f64 {
+    format!("{x:.14e}").parse().unwrap_or(x)
+}
+
+fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+}
+
+/// `joinStreets`. In the 4 Go cases, `match` points into the path of `str1` and a reverse
+/// changes the value: the skipped point is always the last point of `str1` before the merge.
+fn join(streets: Vec<Street>) -> Vec<Street> {
+    let mut streets = streets;
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, s) in streets.iter().enumerate() {
+        // Go `strings.ToLower`: one character at a time.
+        let key = s.name.chars().flat_map(char::to_lowercase).collect();
+        groups.entry(key).or_default().push(i);
+    }
+    let mut merged = vec![false; streets.len()];
+    for idx in groups.values() {
+        let mut i = 0;
+        while i < idx.len() {
+            let (a, mut again) = (idx[i], false);
+            for &b in &idx[i + 1..] {
+                if merged[b] {
+                    continue;
+                }
+                let (p1, p2) = (&streets[a].path, &streets[b].path);
+                let (f1, l1, f2, l2) = (p1[0], p1[p1.len() - 1], p2[0], p2[p2.len() - 1]);
+                let other: Vec<[f64; 2]> = p2.iter().copied().filter(|p| *p != l1).collect();
+                let p1 = &mut streets[a].path;
+                if dist(l1, f2) < TOLERANCE {
+                    p1.extend(other);
+                } else if dist(f1, l2) < TOLERANCE {
+                    p1.splice(0..0, other);
+                } else if dist(l1, l2) < TOLERANCE {
+                    p1.extend(other.into_iter().rev());
+                } else if dist(f1, f2) < TOLERANCE {
+                    p1.splice(0..0, other.into_iter().rev());
+                } else {
+                    continue;
+                }
+                merged[b] = true;
+                again = true;
+                break;
+            }
+            if !again {
+                i += 1;
+            }
+        }
+    }
+    // Go sorts the keys (byte order); a group keeps the order of the way ids.
+    let keep: Vec<usize> = groups.into_values().flatten().filter(|&i| !merged[i]).collect();
+    let mut slots: Vec<Option<Street>> = streets.drain(..).map(Some).collect();
+    keep.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// go.geo `Path.Encode(1e6)`: `[lat, lon]` deltas.
+fn encode(path: &[[f64; 2]]) -> String {
+    let mut out = String::new();
+    let (mut p_lat, mut p_lon) = (0i64, 0i64);
+    let mut push = |num: i64| {
+        let mut v = num << 1;
+        if num < 0 {
+            v = !v;
+        }
+        while v >= 0x20 {
+            out.push(char::from((0x20 | (v & 0x1f)) as u8 + 63));
+            v >>= 5;
+        }
+        out.push(char::from(v as u8 + 63));
+    };
+    for p in path {
+        let lat = (p[1] * 1e6 + 0.5).floor() as i64;
+        let lon = (p[0] * 1e6 + 0.5).floor() as i64;
+        push(lat - p_lat);
+        push(lon - p_lon);
+        (p_lat, p_lon) = (lat, lon);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(name: &str, path: &[[f64; 2]]) -> Street {
+        Street { name: name.into(), path: path.to_vec() }
+    }
+
+    #[test]
+    fn encodes_like_go_geo() {
+        // The Google example at precision 5, scaled to precision 6.
+        let p = [[-120.2, 38.5], [-120.95, 40.7], [-126.453, 43.252]];
+        let five: Vec<[f64; 2]> = p.iter().map(|q| [q[0] / 10.0, q[1] / 10.0]).collect();
+        assert_eq!(encode(&five), "_p~iF~ps|U_ulLnnqC_mqNvxq`@");
+    }
+
+    #[test]
+    fn joins_per_name_in_the_go_order() {
+        let out = join(vec![
+            st("B", &[[0.0, 0.0], [1.0, 0.0]]),
+            st("a", &[[5.0, 5.0], [6.0, 5.0]]),
+            st("b", &[[1.0, 0.0], [2.0, 0.0]]),
+            st("A", &[[9.0, 9.0], [9.5, 9.0]]),
+            st("b", &[[3.0, 0.0], [2.0, 0.0]]),
+        ]);
+        let names: Vec<&str> = out.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a", "A", "B"]);
+        assert_eq!(out[2].path, [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+    }
+}

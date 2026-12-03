@@ -1,0 +1,149 @@
+# Overview
+
+| Topic | Doc |
+|---|---|
+| Domains | `data-model.md`, `run.md`, `storage.md`, `ingestion.md`, `build.md`, `distribution.md`, `licensing.md`, `deployment.md` |
+| Next steps | `roadmap.md` |
+| Pelias repositories | `docs/journal/2026-12-03-pelias-inventory.md` |
+
+## 1. Summary
+
+pelias-rust is a geocoder in Rust. Its only C part is libpostal, linked in the binary through FFI (D9). It replaces the Pelias stack: about 60 repositories, Node.js services and an Elasticsearch cluster. One binary does all the work: it ingests the sources, builds the artifact and serves the API. The artifact is one file on S3, and each week a new artifact goes on S3 and in a torrent. The target users are teams that operate Pelias today and people who want a geocoder without a cluster.
+
+## 2. Concepts
+
+This section is the project lexicon. All the docs use these words with these meanings only.
+
+- **Source**: one open data input. The sources are Who's On First (WOF), OpenStreetMap (OSM), OpenAddresses (OA) and Geonames.
+- **Place**: one geocoder record (an address, a street, a venue or an admin area). See `data-model.md`.
+- **Admin area**: a Place from WOF with a polygon (country, region, locality, and the other WOF layers).
+- **Layer**: the kind of a Place (`address`, `street`, `venue`, `locality`, …). Same values as Pelias.
+- **Gid**: the global identifier of a Place, `source:layer:id`. Same format as Pelias.
+- **Places table**: the canonical list of all the Places of one build, in GeoParquet.
+- **Partition**: the part of the data for one license family (`odbl` or `open`). See `licensing.md`.
+- **Index**: the tantivy search index of one Partition of the Places table.
+- **Artifact**: one uncompressed tar file. It contains the manifest, the Index and the admin polygons. The server reads it directly.
+- **Manifest**: the JSON file at the start of the Artifact. It gives the version, the offset of each part, the hashes and the source versions.
+- **Build**: the generation of the files for S3 (`task build`): one Places table, one Artifact and its torrent per Week. It executes as Stages. See `build.md`.
+- **Run**: the application in production (`geo run`), started by Kubernetes or Docker. It reads one Artifact and gives the API. See `run.md`.
+- **Build machine**, **Run machine**: the machine of a Build, the machine of a Run. They are never the same machine.
+- **Bucket**: the S3 bucket that keeps the sources, the Places tables and the Artifacts.
+- **Cache**: the memory and disk copy of Artifact blocks in the server. See `storage.md`.
+- **Oracle**: a Pelias instance of reference, with its acceptance tests. We compare pelias-rust with it.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    src[Sources] --> ingest
+    ingest --> places[Places table]
+    places --> index[index Stages]
+    index --> artifact[Artifact]
+    artifact --> bucket[Bucket]
+    bucket --> run[Run]
+    bucket --> torrent[Torrent]
+    run --> cache[Cache]
+    run --> api["/v1 API"]
+```
+
+## 3. Operation
+
+### 3.1 One binary, one Taskfile for the Build
+
+The binary `geo` has one command per group of Stages, plus `run`. The `Taskfile.yml` at the root of the repository chains the Build commands and the tests. It does not start or deploy the Run: Kubernetes (Helm chart) or Docker starts the Run (`deployment.md`).
+
+| Task | Commands, in order | Output | Doc |
+|---|---|---|---|
+| `task build` | `geo fetch` → `geo ingest` → `geo index` → `geo gate` → `geo publish` | the files on S3: Places table, Artifact, torrent | `build.md` |
+
+| Command | Stages | Doc |
+|---|---|---|
+| `geo fetch` | `fetch-*`, `osm-update`, `osm-filter` | `build.md` §3.1 |
+| `geo ingest` | `*-parse`, `admin-polygons`, `admin-lookup`, `places` | `ingestion.md` |
+| `geo index` | `index-build`, `coarse-build`, `parser-dicts`, `interpolation-build`, `roads-build`, Artifact pack | `run.md` §6 |
+| `geo gate` | `gate` | `distribution.md` D18 |
+| `geo publish` | `publish` | `distribution.md` |
+| `geo run` | — (the Run) | `run.md` |
+
+### 3.2 Pelias components and their replacement
+
+| Role | Pelias today | pelias-rust |
+|---|---|---|
+| HTTP API | `api`, `query`, `sorting`, `labels` | crate `server` (axum) |
+| Search database | Elasticsearch, `schema`, `dbclient` | tantivy, in the binary (D6) |
+| Query parser | `parser`, `libpostal-service` | libpostal through FFI in the binary, plus a port of `parser` (D9) |
+| Coarse geocoder | `placeholder` | crate `coarse`, port of placeholder (D32) |
+| Point-in-polygon | `pip-service`, `wof-admin-lookup` | crate `admin` (D8) |
+| Interpolation | `interpolation` | projected addresses in the Artifact (`run.md` §3.4) |
+| Importers | `whosonfirst`, `openstreetmap`, `pbf2json`, `openaddresses`, `geonames`, `polylines`, `csv-importer` | crate `ingest` |
+| Deployment | `docker` (compose of 6 to 8 services) | one binary, one Artifact (D1) |
+| Tests | `acceptance-tests`, `fuzzy-tester`, `compare` | kept as they are, against the Oracle (D2) |
+
+### 3.3 Workspace
+
+| Crate | Content |
+|---|---|
+| `model` | `Place`, `Gid`, `Layer`, address parts, hierarchy |
+| `storage` | S3 access, Cache, Artifact reader |
+| `admin` | point-in-polygon on WOF polygons |
+| `analysis` | the Pelias Analyzers as tantivy filters (D29) |
+| `parser` | port of `pelias/parser` (D9) |
+| `postal` | FFI binding to libpostal: `parse_address`, `expand_address` (D9) |
+| `coarse` | port of `pelias/placeholder` (D32) |
+| `roads` | Road index and map matching for the Road reverse (D36, D37) |
+| `ingest` | one module per Source |
+| `index` | tantivy schema, build, queries |
+| `server` | axum, Pelias-compatible routes |
+| `geo` (bin) | the four commands |
+
+## 4. Requirements
+
+1. One binary must do the Build and the Run. External tools are permitted only in the Build (`build.md` D26).
+2. `geo run` must need only one link: the Artifact URL (`GEO_ARTIFACT`). The other env vars are optional (credentials, Cache sizes). No other service, no other file.
+3. The API must give the same JSON form as Pelias for the same request.
+4. The pass rate of `acceptance-tests` must be equal to or higher than the pass rate of the Oracle.
+5. `geo` must not create a database file: no SQLite, LevelDB, RocksDB, redb or sled file. The only files that `geo` writes are the files of §6. The Build can read a Source in any format (SQLite, PBF, CSV, Parquet).
+6. `cargo deny check bans` must refuse the embedded database crates of §6.2. `rusqlite` stays permitted only to read the WOF Source files.
+7. The repository must deliver the Build, the distribution, the tests and the deployment files (Helm chart, Compose file). It must not contain a deploy or promotion task.
+
+## 5. Decisions
+
+- **D1 One binary, one Artifact.** No separate search server, no microservices. The Artifact holds all the data that the Run needs.
+- **D2 Pelias-compatible API.** The `/v1/*` routes and the GeoJSON output stay the same. The Pelias test tools become our regression tests.
+- **D3 Oracle first, ingest first.** Phase 0 builds the Oracle on Belgium. The ingest Stages come before the Run. Each Source must give the same Places as the Oracle before the next Source starts.
+- **D41 No side databases.** Pelias leaves SQLite and LevelDB files on the disks (placeholder, interpolation, pbf2json). In pelias-rust, all the data that the Run reads is in the Artifact. The other files are Bucket objects in an open format (Parquet, JSON, tar) or temporary files in `work/` that the Build deletes.
+- **D42 One link for the Run.** The Artifact contains all that the Run needs, the libpostal model included. Build: any input format. Run: one URL.
+- **D43 One command per group of Stages, one Taskfile.** Each command can execute alone, for a test or a repair. `task build` chains them in order. The Taskfile covers only the Build, the tests and the docs. The resume rules stay in each command (`build.md` D25).
+
+## 6. Interfaces
+
+### 6.1 Files that `geo` writes
+
+| File | Where | Format | Life |
+|---|---|---|---|
+| Artifact | Bucket `artifacts/` | tar: tantivy files, FlatGeobuf, `fst`, JSON | permanent, one per Week |
+| Places table | Bucket `places/` | GeoParquet | permanent, one per Week |
+| Stage outputs | Bucket `stages/` | Parquet, PBF, JSON | until the Stage key is not used |
+| Build manifest, lock | Bucket `builds/` | JSON | permanent / one Build |
+| Torrent, `latest.json` | Bucket `artifacts/`, root | torrent, JSON | permanent |
+| Work files (Node cache, tantivy segments before merge) | Build machine `work/<stage>/` | raw files | deleted at the end of the Stage |
+| Cache Blocks | Run machine `GEO_CACHE_DIR` | Block files | bounded by `GEO_CACHE_DISK` |
+| libpostal model | Run machine `GEO_LIBPOSTAL_DIR`, copied from the Artifact at start | libpostal files | one model version |
+
+### 6.2 Banned crates
+
+```toml
+# deny.toml
+[bans]
+deny = [
+    { name = "leveldb" }, { name = "rusty-leveldb" }, { name = "rocksdb" },
+    { name = "redb" }, { name = "sled" }, { name = "heed" }, { name = "lmdb" },
+]
+```
+
+## 7. Remaining work
+
+- Phase plan: `roadmap.md`.
+- Name of the project and of the binary: `geo` is a work name.

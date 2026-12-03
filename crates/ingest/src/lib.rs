@@ -1,0 +1,7 @@
+//! The ingest Stages: one module per Source (`docs/architecture/ingestion.md`).
+
+pub mod oa;
+pub mod osm;
+mod par;
+pub mod polylines;
+pub mod wof;

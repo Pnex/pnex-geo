@@ -1,0 +1,266 @@
+# Run
+
+| Topic | Doc |
+|---|---|
+| Lexicon | `overview.md` §2 |
+| Artifact read and Cache | `storage.md` |
+| Place fields | `data-model.md` |
+| Pelias behaviour, with code references | `docs/journal/2026-12-03-pelias-analysis.md` |
+
+## 1. Summary
+
+`geo run` gives the Pelias `/v1/*` API from one Artifact. The Pelias API calls six other parts: `elasticsearch libpostal parser placeholder pip-service interpolation`. `geo run` does all their work in one process. The output must stay the same as Pelias (D2), so the Pelias clients and test tools work without change. The reference for each behaviour is the Pelias code, recorded in the analysis journal. One extension, the Road reverse, corrects a Pelias fault on motorways (§3.5).
+
+## 2. Concepts
+
+- **Analyzer**: the chain that turns a text into tokens. Each Index field has an index Analyzer and a search Analyzer, as in `pelias/schema`.
+- **Parsed query**: the result of the Parser (house number, street, postcode, locality, region, country, subject, admin).
+- **Parser**: the Rust port of `pelias/parser`.
+- **libpostal**: the C library of address parsing and expansion (MIT). The binary calls it through FFI, in the same process.
+- **Coarse geocoder**: the Rust port of `pelias/placeholder`. It finds Admin areas from their names and their lineage.
+- **Fallback clause**: one part of the search query for one layer (`fallback.venue`, `fallback.address`, …). Pelias names these clauses to know which layer matched.
+- **Sub-query**: one tantivy query for one Fallback clause.
+- **Cell**: an S2 cell that contains the `center` of a Place. The Index keeps the cells of some levels as terms.
+- **Fast field**: a tantivy column value per Place (`lat`, `lon`, `popularity`, `population`, `layer`, `source`).
+- **Score**: the Pelias `function_score`: text relevance, then popularity, population and focus decay with the Pelias constants.
+- **Component**: one part of the Artifact or of the process that a route needs: Index, admin polygons, Coarse geocoder, libpostal, Road index.
+- **Road segment**: one part of an OSM highway way, with its geometry, its class (`motorway`, `trunk`, …), its `ref`, its name and its direction. Road segments are in a separate Index, the Road index.
+- **Trace**: two or more points of one vehicle, in time order, with an optional time per point.
+- **Map matching**: the selection of the Road segment that the Trace follows.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    req[HTTP request] --> san[Sanitizers]
+    san --> parser[Parser]
+    parser --> coarse[Coarse geocoder]
+    parser --> sub[Sub-queries]
+    coarse --> sub
+    sub --> index[Index per Partition]
+    index --> post[Post-processing]
+    post --> geojson[GeoJSON]
+```
+
+## 3. Operation
+
+### 3.1 Search
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart TD
+    san[Sanitizers] --> parse[Parser]
+    parse --> adm{Admin only?}
+    adm -- yes --> coarse[Coarse geocoder result]
+    adm -- no --> street{Street and admin?}
+    street -- yes --> ids[Coarse geocoder ids, then address sub-queries with parent id filter]
+    street -- no --> fb[Fallback sub-queries]
+    coarse --> post[Post-processing]
+    ids --> post
+    fb --> trim[Trim by granularity]
+    trim --> post
+```
+
+- The order of the steps and their conditions come from `api/routes/v1.js:214-243`. As in Pelias, libpostal parses the text first. The Parser is the second chance (D9).
+- Each Fallback clause is one Sub-query with a `layer` filter. The trim keeps the results of the most precise layer that has results (D30).
+- The server searches the Index of each Partition and merges the results by Score. Two results of different Partitions can be the same address: less than 10 m apart, same house number, same street. Then the server keeps only the result with the higher Score.
+- Post-processing follows the Pelias order (analysis journal §5.1). The sort applies to admin results only.
+
+### 3.2 Autocomplete
+
+- The Parser splits the text. All the tokens are complete except the last token, with the Pelias rules (`api/sanitizer/_tokenizer.js`).
+- The complete tokens match `phrase.*` with slop 3. The last token matches the edge n-gram field `name.*` as a constant score (boost 100).
+- A distance filter applies if a focus point is set and the name has 8 chars or fewer. The limit goes from 100 km (1 char) to 2000 km (8 chars).
+- The features have no `confidence`, as in Pelias.
+
+### 3.3 Reverse
+
+- Fine reverse: the server converts the point and the radius (default 1 km, 5 km maximum) into Cells. It reads the venue, address and street Places of these Cells and sorts them by plane distance.
+- Coarse reverse: the Admin lookup in the `admin` crate gives the most precise Admin area and its Hierarchy (D8).
+- The confidence comes from the distance:
+
+| Distance | Confidence |
+|---|---|
+| < 1 m | 1.0 |
+| < 10 m | 0.9 |
+| < 100 m | 0.8 |
+| < 250 m | 0.7 |
+| < 1 km | 0.6 |
+| other | 0.5 |
+
+
+### 3.4 Interpolation
+
+The server interpolates the house number on a street result when the Parsed query has a house number and a street. The Build stores the address points projected on the street and the interpolated vertices (`build.md` §3.1). The rules are those of `pelias/interpolation`: exact, else close, else interpolated on a great circle.
+
+### 3.5 Road reverse
+
+**The fault.** The Pelias reverse sorts the Places by distance to the point. Pelias stores a street as one point, not as a line. Thus a vehicle on a motorway is often nearer to a house than to the point of the motorway. Thus Pelias gives an address near the motorway, not the motorway.
+
+**The correction.** The Road reverse compares the point with the road lines, not only with the Places. A Trace gives the direction of the vehicle, and the direction separates a motorway from a parallel road.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart TD
+    in[Point or Trace] --> cand[Road segments of the Cells near the points]
+    cand --> one{One point only?}
+    one -- yes --> dist[Score: distance to the line]
+    one -- no --> mm[Map matching: distance, bearing, speed, continuity]
+    dist --> best[Best Road segment]
+    mm --> best
+    best --> cls{Motorway or trunk, near enough?}
+    cls -- yes --> road[Result: road, ref, direction, last and next junction, milestone]
+    cls -- no --> fine[Fine reverse §3.3]
+```
+
+- **Candidates**: the Road segments in the Cells around each point, 50 m by default.
+- **One point**: the score is the distance from the point to the line of the segment. If a motorway or trunk segment is the nearest line, the result is the road, not the nearest address.
+- **Two points or more**: each pair of points gives a bearing and a speed. A segment gets a better score when its bearing matches the bearing of the Trace, and when the vehicle direction is permitted (`oneway`). The speed helps too: 110 km/h does not fit a residential street. With more than 3 points, a Viterbi pass on a hidden Markov model selects the best path (Newson & Krumm, 2009). The continuity between segments is then part of the score.
+- **Result on a motorway**: the road (`ref` A6, name) and the direction (`destination` tags). Also the last and the next junction (`highway=motorway_junction`) and the nearest milestone (`highway=milestone`). The response also gives the nearest address in a separate field. Thus the client keeps the old information.
+- **Result off a motorway**: the fine reverse of §3.3, but the address must be on the matched street when a Trace is given.
+
+### 3.6 Start and readiness
+
+**The Pelias fault.** At each start, Pelias services build their data in memory. pip-service reads and simplifies all the WOF polygons, and a planet start takes many minutes. During that time, the API gives errors, and a restart of one service blocks the others.
+
+**The rule in `geo run`: no parse and no build at start.** The Build writes each part in its final form: the Index, the admin polygons with their R-tree already built, the Coarse geocoder `fst`. At start, the server only reads bytes. Each Component is ready on its own.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Live: HTTP port open
+    Live --> Loading: read Manifest
+    Loading --> Partial: one Component ready
+    Partial --> Ready: all Components ready
+    Loading --> Failed: Manifest or sha256 error
+    Partial --> Failed: Component error
+    Failed --> [*]
+```
+
+| Component | Work at start | Routes that need it |
+|---|---|---|
+| Index | open the files, load the Pinned parts | all except `/v1/reverse` coarse |
+| Admin polygons | load the Pinned bytes, no parse | reverse, Build only |
+| Coarse geocoder | open the `fst` | search |
+| libpostal | load the model (background thread) | search |
+| Road index | open the files | Road reverse |
+
+- The HTTP port opens first. `/health/live` gives `200` at once.
+- `/health/ready` gives `200` only when all the Components are ready. A load balancer uses it.
+- A route whose Components are ready works before the others. A route whose Components are not ready gives `503` with the name of the missing Component. Thus `/v1/place` works while libpostal loads.
+- The server logs the start time of each Component.
+
+## 4. Requirements
+
+1. Each route of §6 must accept the Pelias parameters and give the Pelias JSON form, with the same error and warning texts.
+2. The `acceptance-tests` pass rate must be equal to or higher than the pass rate of the Oracle.
+3. The Analyzers must give the same tokens as the Pelias analyzers for the test cases of `schema/integration/analyzer_*.js`.
+4. The Parser must give the same `solution[0]` as `pelias/parser` for the test fixtures of `parser/test/`.
+5. Each response must contain the attribution of the Partitions in its results (`licensing.md` §3.2).
+6. A route must give `503` with the name of the missing Component when one of its Components is not ready. `/health/ready` must give the state of each Component, the Cache mode and the Artifact version.
+7. At start, the server must not parse or build data. It must only read bytes and open files.
+8. In `disk` mode with the Artifact already on the local disk, `/health/ready` must give `200` in less than 2 min for the planet. Measure it at each Week.
+9. A `/v1/reverse` request without the Road reverse parameters must give the Pelias response.
+10. For a Trace on a motorway next to a parallel road, the Road reverse must select the motorway. A test set of real Traces must prove it.
+
+## 5. Decisions
+
+- **D6 tantivy in the binary.** tantivy (MIT) is a library, so we control the score, the tokenizers and the Fast fields. Rejected: Meilisearch (fixed ranking rules, cannot copy the Pelias score), Quickwit (made for logs), Elasticsearch.
+- **D7 Reverse with Cells.** The Index keeps S2 Cells as terms. Reverse and geo filters use them, with no R-tree in memory.
+- **D8 Admin lookup with the WOF Hierarchy.** The `admin` crate reads the WOF polygons (simplified at 0.0003°, outer ring) from a FlatGeobuf file in the Artifact. The R-tree is the packed Hilbert R-tree of FlatGeobuf, built by the Build (D38). The first hit gives all the ids of its `Hierarchy[0]`. A `neighbourhood` hit is not trusted: the search continues to the next layer. The polygons are a Pinned part (`storage.md` D13).
+- **D9 libpostal through FFI, plus the Parser.** The binary links libpostal (C, MIT) and calls it in the same process, with no separate service. Search calls libpostal first and the Parser second, as in Pelias. Autocomplete uses the Parser only. Interpolation uses `expand_address`. Cost: about 2 GiB of RAM and a model folder of about 2 GB on the local disk.
+- **D29 Pelias Analyzers in tantivy.** Custom tantivy filters copy the `pelias/schema` chain: punctuation and NFKC before the tokenizer, folding, ordinals, edge n-gram 1-24, synonyms at the same position. The synonyms apply at index time only. The synonym files come from `pelias/schema` (MIT).
+- **D30 Sub-query per Fallback clause.** tantivy has no named queries. Each Fallback clause is one Sub-query, so the trim by granularity knows the layer of each result.
+- **D31 Score in our code.** A tantivy collector computes the Pelias `function_score` with the constants of `api/query/*_defaults.js` (`log1p` = log10(1 + x), max boost 20, focus scale 50 km, decay 0.5).
+- **D32 Coarse geocoder port.** The Artifact contains an `fst` map from names to WOF ids and the lineage list. The query follows the placeholder rules: windows of 1 to 6 words, right-to-left reduction on the lineage, bbox fallback.
+- **D33 Parity first.** The first versions keep the Pelias output faults that change a response (for example `confidenceScoreFallback` always active). A correction comes later, as a separate change with its own test.
+- **D36 Road index with line geometry.** The Build writes the OSM highway segments, their junctions and their milestones in a Road index, in the `odbl` Partition. The Cells of each segment are terms, as in D7. Thus the Road reverse reads only the Cells near the points, through the same Cache.
+- **D37 Road reverse as an extension of `/v1/reverse`.** New optional parameters (`trace`, `heading`, `speed`). Without them, `/v1/reverse` stays the Pelias reverse (D33). Map matching in Rust in the `roads` crate: distance and bearing score for 2 or 3 points, Viterbi for more.
+- **D38 Data in final form, no build at start.** The Build writes each Component ready to read: Index, FlatGeobuf admin polygons with their packed R-tree, `fst` of the Coarse geocoder. The FlatGeobuf R-tree also works with Range reads, so the admin polygons can stay on S3 behind the Cache. This corrects the long start of pip-service.
+- **D39 Readiness per Component.** The HTTP port opens first. Each route waits only for its own Components. A slow Component does not block the others.
+
+## 6. Interfaces
+
+### 6.1 Routes
+
+| Route | Pelias equivalent |
+|---|---|
+| `GET /v1/search`, `POST /v1/search` | same |
+| `GET /v1/search/structured` | same |
+| `GET /v1/autocomplete` | same |
+| `GET /v1/reverse` | same, plus the Road reverse parameters (§6.2) |
+| `GET /v1/nearby` | same |
+| `GET /v1/place?ids=` | same |
+| `GET /v1/attribution`, `/status` | same |
+| `GET /health/live`, `GET /health/ready` | new: process alive, state of each Component, Artifact version, Cache mode |
+| `GET /metrics` | new: Prometheus, see `storage.md` §6.4 |
+
+| Parameter | Rule |
+|---|---|
+| `size` | 1 to 40, default 10. The Sub-queries get `max(20, 2 × size)`. |
+| `layers`, `sources` | comma list, `-x` = exclusion, aliases `osm`, `oa`, `gn`, `wof`, `coarse` |
+| `text` | NFKC, control chars and quotes removed, 140 graphemes maximum |
+| `boundary.country` | ISO2 or ISO3 |
+| other | `focus.point.*`, `boundary.rect.*`, `boundary.circle.*`, `boundary.gid`, `categories`, `lang`, `debug` |
+
+### 6.2 Road reverse parameters
+
+| Parameter | Value |
+|---|---|
+| `point.lat`, `point.lon` | the last position (Pelias parameters) |
+| `trace` | previous positions, oldest first: `lat,lon[,unix_time];lat,lon[,unix_time];…`, 20 points maximum |
+| `heading` | optional, degrees from north, if the client has no Trace |
+| `speed` | optional, km/h |
+| `road.radius` | candidate distance in m, default 50, maximum 200 |
+
+```http
+GET /v1/reverse?point.lat=48.7012&point.lon=2.3521&trace=48.6995,2.3489,1733220000;48.7004,2.3505,1733220002
+```
+
+A road result has more properties: `road_ref road_class direction junction_before junction_after milestone match_confidence nearest_address`. `nearest_address` is the Pelias fine reverse result.
+
+### 6.3 Index schema
+
+| Field | Index Analyzer | Search Analyzer | Use |
+|---|---|---|---|
+| `gid` | raw | — | `/v1/place`, unique key |
+| `name_<lang>` | `peliasIndexOneEdgeGram` | `peliasQuery` | autocomplete |
+| `phrase_<lang>` | `peliasPhrase` | `peliasQuery` | search |
+| `address_number` | `peliasHousenumber` | same | |
+| `address_street` | `peliasStreet` | `peliasQuery` | |
+| `address_zip`, `address_unit` | `peliasZip`, `peliasUnit` | same | |
+| `parent_<placetype>` | `peliasAdmin` | same | admin match |
+| `parent_<placetype>_ngram` | `peliasIndexOneEdgeGram` | `peliasAdmin` | autocomplete |
+| `parent_<placetype>_id` | raw | — | `boundary.gid`, coarse ids filter |
+| `cell` | raw u64, multi-value | — | geo filters, reverse |
+| `lat`, `lon` | f64 Fast field | — | distance |
+| `popularity`, `population` | u64 Fast field | — | Score |
+| `layer`, `source`, `category` | raw Fast field | — | filters |
+| `doc` | stored bytes | — | the full Place for the output |
+
+`<lang>` is a fixed list: `default` plus the languages of the Build configuration.
+
+Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (multi-value, all the Cells that the line crosses), `geometry` (stored, encoded polyline), `junctions` and `milestones` (stored).
+
+## 7. Remaining work
+
+- Confirm which Pelias service took 30 min to start in production (pip-service is the most probable: it parses all the WOF polygons at start). Add its start case to the tests of §3.6.
+
+- Port order: Analyzers (with their tests), then `/v1/place`, search with Fallback clauses, autocomplete, reverse, structured.
+- Analyzers (crate `analysis`): `peliasQuery`, `peliasZip`, `peliasUnit`, `peliasHousenumber`, `peliasPhrase`, `peliasStreet`, `peliasAdmin` and `peliasIndexOneEdgeGram` give the same tokens and positions as the Oracle on the golden texts (`tools/analysis_golden.py`). The synonym sets come from `pelias/schema` (`src/data/synonyms.json`). The `lowercase` and `icu_folding` tables come from the Oracle Elasticsearch (`tools/es_char_tables.py`). Extract them again when the Elasticsearch version of the Oracle changes.
+- Index (crate `index`): the schema of §6.3 without the `cell` field. The example `index_places` builds the Index of each Partition from the Places table. A sample of 300,000 Places per Partition gave about 50,000 Places per second. Add the `cell` field (D7) with the reverse port. Measure the full Belgium Index (time and size) and compare it with the Elasticsearch index of the Oracle.
+- `/v1/place` (module `index::place`): the Feature of 3,975 of 4,000 sample Places is the same as the Oracle, without `label` and Admin area names. The 25 other Features: 22 `neighbourhood_gid` (the Admin lookup overlap of `ingestion.md`), 2 names that `changeLanguage` translates, 1 not examined. Port `label` (`pelias/labels`) and `changeLanguage` (it needs the Coarse geocoder, D32). The HTTP server does not exist yet.
+- Parser port: 2 to 3 weeks (estimate of the analysis). Use `indexmap`: the JS result depends on the order of the object keys.
+- libpostal binding: the crate `postal` (MIT, last release 2023) or our own `bindgen` binding of the few functions we use. Check thread safety: libpostal setup is global, the calls must be safe from several threads.
+- Static link of libpostal in the release binary (musl and glibc), and the time of the model load at start.
+- Measure p95 latency with `pelias/loadtest` in each Cache mode.
+- Interpolation size: Pelias uses about 176 GB for the planet, and its temporary files filled the production disk (analysis journal §7). Measure our size on France. Do not copy the address points into a second store: the address Places are already in the Index.
+- Road reverse: collect a test set of real Traces (motorway next to a service road, interchange, tunnel, bridge over a street). The user has field cases from Pelias in production.
+- Road reverse: which road classes go in the Road index (`motorway`, `trunk`, `primary` at least) and the size of the index for the planet.

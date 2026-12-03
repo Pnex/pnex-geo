@@ -1,0 +1,166 @@
+# Build pipeline
+
+| Topic | Doc |
+|---|---|
+| Lexicon | `overview.md` §2 |
+| Source parsing | `ingestion.md` |
+| Artifact publication | `distribution.md` |
+| Figures | `docs/journal/2026-12-03-sources-and-licenses.md` |
+
+## 1. Summary
+
+The weekly Build reads about 170 GB of compressed Sources and takes some hours. Some steps use external tools, for example `osmium` for the OSM planet. This doc gives the Stages of the Build, how a Build continues after a failure and where it executes. Each Stage writes its output to the Bucket with a key from the hash of its inputs. Thus a new Build skips each Stage that has already done the same work.
+
+## 2. Concepts
+
+- **Stage**: one step of the Build with known inputs and one output. A Stage is Rust code in `geo` or one external command.
+- **Stage key**: sha256 of the Stage name, the Stage version, the parameters and the input keys. The output goes to `stages/<stage>/<stage key>/`.
+- **Shard**: one part of a Stage that can execute alone (one country, one OA source, one OSM block range).
+- **Build manifest**: the JSON file of a Build, with the Stage keys and their status.
+- **Build machine**: the machine that executes the Build.
+- **Toolbox image**: the container image with `geo` and the pinned versions of the external tools.
+
+```mermaid
+classDiagram
+    class Build
+    class Stage
+    class Shard
+    class StageOutput["Stage output (Bucket)"]
+    Build --> Stage : executes in order
+    Stage --> Shard : splits into
+    Stage --> StageOutput : writes, key = Stage key
+    StageOutput --> Stage : input of the next
+```
+
+## 3. Operation
+
+### 3.1 Stages
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    f1[fetch-osm] --> o1[osm-update]
+    o1 --> o2[osm-filter]
+    f2[fetch-oa] --> oa[oa-parse]
+    f3[fetch-wof] --> w[wof-parse]
+    f4[fetch-geonames] --> g[gn-parse]
+    w --> adm[admin-polygons]
+    o2 --> osm[osm-parse]
+    adm --> pip[admin-lookup]
+    osm --> pip
+    oa --> pip
+    g --> pip
+    pip --> places[places]
+    places --> idx[index-build]
+    idx --> gate[gate]
+    gate --> pub[publish]
+```
+
+| Stage | Tool | Input | Output | Shard |
+|---|---|---|---|---|
+| `fetch-*` | `geo` (HTTP, checksum) | Source URL | copy in `sources/` | file |
+| `osm-update` | `osmium apply-changes` | last planet + daily diffs | planet of the Week | — |
+| `osm-filter` | `osmium tags-filter` | planet | PBF with only the geocoder tags | — |
+| `oa-parse` | `geo` | OA collection | Places of OA | OA source |
+| `wof-parse` | `geo` (`rusqlite`) | WOF SQLite | Admin areas + polygons | country |
+| `osm-parse` | `geo` (`osmpbf`) | filtered PBF | Places of OSM | PBF blocks |
+| `admin-lookup` | `geo` (`admin`) | Places + polygons | Places with Hierarchy | country |
+| `places` | `geo` | all Places | Places table, per Partition | Partition |
+| `coarse-build` | `geo` | WOF Admin areas | `fst` names → ids, lineage (`run.md` D32) | — |
+| `parser-dicts` | `geo` | WOF Admin areas | WOF name lists of the Parser | — |
+| `interpolation-build` | `geo` (libpostal `expand_address`) | streets + addresses | projected addresses and vertices | country |
+| `roads-build` | `geo` | Road segments, junctions, milestones | Road index (`run.md` D36) | Cell range |
+| `index-build` | `geo` (tantivy) | Places table | Index per Partition | Partition |
+| `gate` | `acceptance-tests` (Node.js) | Index | test report | — |
+| `publish` | `geo`, `imdl` | Artifact | S3 objects, torrent | — |
+
+- `osm-update` applies the daily diffs to the last planet in the Bucket. It is faster than an 89 GB download each Week. Each 4 weeks, `fetch-osm` gets a full planet again.
+- `osm-filter` keeps only the objects with a name, an address, or a highway tag. The Rust parse then reads a much smaller file.
+- The gate needs Node.js only for `acceptance-tests`. It executes in the Toolbox image, not in `geo`.
+
+### 3.2 Resume after a failure
+
+```mermaid
+stateDiagram-v2
+    [*] --> Check: start Stage
+    Check --> Done: output exists for Stage key
+    Check --> Executing: no output
+    Executing --> Write: all Shards OK
+    Executing --> Failed: one Shard fails
+    Failed --> Check: execute again
+    Write --> Done: rename tmp to final key
+    Done --> [*]
+```
+
+- A Stage writes its output to `tmp/` first. It moves the output to the final key only after all its Shards are OK. Thus a final key always holds a complete output.
+- A Shard output also has a key. When a failed Stage executes again, only its failed Shards execute.
+- `task build WEEK=2026-W49` starts or continues the Build. Each command skips the Stages that are already done.
+- `geo <command> --from <stage>` executes a Stage again with the next Stages of the same command.
+
+### 3.3 Build machine
+
+| Resource | Planet | France | Reason |
+|---|---|---|---|
+| CPU | 32 cores | 8 cores | parse, Admin lookup and indexing use all the cores |
+| RAM | 64 GiB | 16 GiB | Admin polygons, tantivy writer buffer |
+| Local NVMe | 1 TB | 100 GB | Node cache, planet, tantivy segments before the merge |
+| Build time | to measure (estimate: 8 to 16 h) | to measure | — |
+
+- The Build needs a local disk: tantivy and the Node cache cannot write to S3 directly. The Bucket keeps only the Stage outputs.
+- The Build machine is temporary. A weekly timer starts it, `task build` executes, then the machine stops. A hosted CI machine is too small (time and disk limits).
+
+**Caution:** Do not start two Builds of the same Week at the same time. The second Build can move a `tmp/` output of the first Build. Each `geo` build command must take a lock object in the Bucket (`builds/<week>/lock`) while it executes.
+
+## 4. Requirements
+
+1. Each Stage must have a Stage key, and the same inputs must give the same key.
+2. A Stage must not write to its final key before all its Shards are OK.
+3. A Build must continue from the last complete Stage after a failure.
+4. Each external tool must have a pinned version in the Toolbox image. The version is part of the Stage key.
+5. The Build manifest must give, for each Stage: key, duration, input size, output size and status.
+6. A Build must take the lock of its Week, and it must stop if another Build holds the lock.
+7. The Build report must give the Places count per source, per Partition and per `excluded` reason.
+8. Each Stage must declare its local disk need. Before a Stage starts, the command must check the free disk and stop if the free disk is smaller than the need.
+9. Each Stage must write its local files only in `work/<stage>/` and delete this folder after the upload of its output. At start, a Build must delete the `work/` folders of the old Builds.
+10. The Build manifest must give the peak local disk use of each Stage.
+
+## 5. Decisions
+
+- **D25 Stages keyed by input hash.** Output in the Bucket under the Stage key. Resume and cache come from the key, with no workflow engine (no Airflow, no Argo).
+- **D26 External tools in the Toolbox image.** `osmium` for planet update and filter, Node.js for the gate. `geo` calls them as processes.
+- **D27 Planet update with diffs.** `osm-update` applies the daily diffs to the last planet. A full download occurs every 4 weeks.
+- **D28 Temporary Build machine.** A large VM that a timer starts, not a CI machine. The local NVMe is a work area, the Bucket keeps the results. The Build never executes on a Run machine.
+- **D40 Disk budget.** Each Stage declares its disk need, writes only in its work folder and deletes it at the end. `geo run` writes only in two bounded folders (`storage.md` §4). This corrects the Pelias temporary files that stay on the disk (analysis journal §3.8).
+
+## 6. Interfaces
+
+```sh
+task build WEEK=2026-W49 REGION=planet        # all the commands, start or continue
+geo ingest --week 2026-W49 --region FR         # one command
+geo index --week 2026-W49 --from roads-build   # execute again from one Stage
+geo fetch --week 2026-W49 --dry-run            # show the Stage keys and what to execute
+```
+
+The Build manifest is at `builds/<week>/manifest.json` in the Bucket.
+
+```json
+{
+  "week": "2026-W49",
+  "stages": {
+    "osm-filter": { "key": "9f2c…", "status": "done", "seconds": 2710, "in_bytes": 95563022336, "out_bytes": 0 }
+  }
+}
+```
+
+Toolbox image: `geo` (with libpostal linked), the libpostal model, `osmium-tool`, `imdl`, Node.js + `pelias/acceptance-tests`. Tag = version of `geo` + date of the tool pins.
+
+## 7. Remaining work
+
+- Measure each Stage on France, then extrapolate to the planet.
+- WOF: the SQLite files of `data.geocode.earth` date from 2025-10-14. Choose between these files and a Stage that reads the `whosonfirst-data` git repositories.
+- OA: the global collection (76.8 GB) has all the sources. Compare with the Overture addresses theme, which contains only permissive sources.
+- Cloud provider and machine type of the Build machine. This is the user's choice.
+- The OSM daily diffs: confirm the replication URL and the time to apply 7 days of diffs.

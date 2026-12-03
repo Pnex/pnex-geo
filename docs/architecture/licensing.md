@@ -1,0 +1,130 @@
+# Licensing
+
+| Topic | Doc |
+|---|---|
+| Lexicon | `overview.md` §2 |
+| Research and figures | `docs/journal/2026-12-03-sources-and-licenses.md` |
+| Use in the Build | `ingestion.md`, `build.md` |
+
+## 1. Summary
+
+This doc gives the license rules for the data and for the code. The Artifact goes on a public torrent, so each Place must have a license that allows redistribution. A full Artifact with OSM is a Derivative Database under the ODbL. Thus the Build keeps the OSM data and the other data in separate Partitions, and the server searches them together. The code dependencies must have permissive licenses. A copyleft tool can execute only as an external process or service.
+
+**Caution:** This doc is a technical plan, not legal advice. Get a legal check before the first public Week.
+
+## 2. Concepts
+
+- **License family**: a group of data licenses with the same rules for the Artifact. The families are `odbl`, `open` and `excluded`.
+- **Partition**: the part of the Places table and of the Index for one License family. A Partition is a separate database.
+- **Allowlist**: the list of the license texts that the Build accepts, with their License family.
+- **Attribution file**: `ATTRIBUTION.md` in the Artifact. It lists each source and its attribution text.
+- **Collective database**: an Artifact that contains separate Partitions, each with its own license.
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    osm[OSM] --> odbl[Partition odbl]
+    ovd[Overture divisions] --> odbl
+    wof[WOF] --> open[Partition open]
+    oa[OA, Allowlist] --> open
+    gn[Geonames] --> open
+    ovp[Overture places] --> open
+    oaother[OA, other licenses] --> excl[excluded]
+    odbl --> artifact[Artifact]
+    open --> artifact
+```
+
+## 3. Operation
+
+### 3.1 Partition of a Place
+
+The License filter (`ingestion.md` §2) gives each Place one License family:
+
+1. If the Place comes from OSM or from an ODbL source, the family is `odbl`.
+2. If the license text of the Place is in the Allowlist, the family is the family of the Allowlist entry.
+3. In all the other cases, the family is `excluded`. The Build drops the Place and counts it in the Build report.
+
+The Build never merges two Places of different Partitions into one Place. The Deduplication between Partitions occurs at query time in the server (`run.md` §3.1). The Hierarchy of an OSM Place contains only Gids and names of Admin areas.
+
+### 3.2 Artifact licenses
+
+| Part | License | Obligation |
+|---|---|---|
+| Partition `odbl` | ODbL 1.0 | share-alike, attribution "© OpenStreetMap contributors" |
+| Partition `open` | each source license | attribution per source in the Attribution file |
+| Code of pelias-rust | MIT OR Apache-2.0 (proposed) | notice |
+
+An operator who serves the API must show the OSM credit. The OSM credit is "© OpenStreetMap contributors". The operator must also show the credit of each `open` source. Each `/v1/*` response gives these credits in `geocoding.attribution`, as Pelias does.
+
+### 3.3 Code dependencies
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart TD
+    dep[New dependency] --> kind{Linked in the binary?}
+    kind -- yes --> perm{MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, CC0?}
+    perm -- yes --> ok[Accept]
+    perm -- no --> no[Refuse]
+    kind -- no, external process --> ext[Accept, keep it unmodified]
+```
+
+## 4. Requirements
+
+1. Each Place must have one License family before the Build writes it.
+2. The Build must drop each Place of the `excluded` family and give the count per source in the Build report.
+3. The Build must never merge Places of two Partitions.
+4. The Artifact must contain the Attribution file and one license file per Partition.
+5. The `/v1/*` responses must contain the attribution text.
+6. `cargo deny check licenses` must pass in CI. It must refuse each license that is not in §3.3.
+7. The binary must not link GPL, AGPL or LGPL code.
+
+## 5. Decisions
+
+- **D22 Partitions by License family.** The Artifact is a Collective database: one Partition `odbl`, one Partition `open`. The server searches both. This follows the OSMF Geocoding Guideline: a geocoder can search an OSM database and a non-OSM database together.
+- **D23 Allowlist, not blocklist.** A Place without a known license goes to `excluded`. 68 % of the OA address sources have no license text, so the default must be safe.
+- **D24 Copyleft only out of process.** `osmium-tool` (GPL-3.0) executes as a process, and Garage (AGPL-3.0) executes as a service. The binary links only permissive code. This replaces the dependency part of D21.
+
+## 6. Interfaces
+
+### 6.1 Allowlist file
+
+The Allowlist is the file `licenses.toml` at the root of the repository.
+
+```toml
+[[license]]
+match = ["CC BY 4.0", "CC-BY 4.0", "CCBY", "https://creativecommons.org/licenses/by/4.0/"]
+family = "open"
+attribution = true
+
+[[license]]
+match = ["Licence Ouverte Etalab 2.0"]
+family = "open"
+attribution = true
+
+[[license]]
+match = ["Public Domain", "CC0 1.0"]
+family = "open"
+attribution = false
+```
+
+### 6.2 `deny.toml`
+
+```toml
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "CC0-1.0"]
+```
+
+## 7. Remaining work
+
+- Legal check: can CC BY 4.0 data be in a Collective database next to an ODbL Partition? Do the WOF names in the Hierarchy of an OSM Place bring CC BY data into the `odbl` Partition?
+- Legal check: WOF records with an OSM source (`src:geom`) must go to `odbl`. Count these records.
+- The user must choose the code license (MIT OR Apache-2.0 is proposed: same as the Rust ecosystem and Pelias).
+- libpostal model: the code is MIT, and the model was trained on OSM, OA and other data. Check the license of the model files before we put them in a public Bucket.
+- Parser data: libpostal dictionaries (MIT), WOF name lists (CC-BY), chromium-i18n address data (license not written in `pelias/parser`). Check the chromium-i18n license before we copy it.
+- The user must approve the Allowlist entries. Each entry needs one check of the source license text.

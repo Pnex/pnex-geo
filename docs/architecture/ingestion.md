@@ -1,0 +1,98 @@
+# Ingestion
+
+| Topic | Doc |
+|---|---|
+| Lexicon | `overview.md` §2 |
+| Output | `data-model.md` |
+| Bucket layout | `storage.md` §6.3 |
+| Stages, tools, resume | `build.md` |
+| License rules | `licensing.md` |
+| Pelias importer rules | `docs/journal/2026-12-03-pelias-analysis.md` §3 |
+
+## 1. Summary
+
+`geo ingest` reads the Sources and write the Places table. It replaces the Pelias importers, `pbf2json` and the admin lookup service. All the steps execute in one process and use all the CPU cores. The input and the output are in the Bucket, so each Build can execute on any machine.
+
+## 2. Concepts
+
+- **Fetch**: the copy of a Source version into the Bucket (`sources/`). A Build reads only fetched files.
+- **Node cache**: a sparse file of OSM node coordinates, indexed by node id. It gives the coordinates of the ways.
+- **Admin lookup**: the search of the Admin areas that contain a point. It gives the Hierarchy.
+- **Deduplication**: the removal of one Place when two Sources of the same Partition give the same address.
+- **License filter**: the step that gives each Place its License family, with the Allowlist (`licensing.md` §3.1).
+
+```mermaid
+---
+config:
+  layout: elk
+---
+flowchart LR
+    wof[WOF] --> lic[License filter]
+    osm[OSM] --> lic
+    oa[OA] --> lic
+    gn[Geonames] --> lic
+    wof --> polys[Admin polygons]
+    lic --> admin[Admin lookup]
+    polys --> admin
+    admin --> dedup[Deduplication]
+    dedup --> places[Places table, per Partition]
+```
+
+## 3. Operation
+
+### 3.1 Order of the Sources
+
+1. **WOF** first: it gives the Admin areas and the polygons. All the other Sources need them for the Admin lookup.
+2. **OA**: the largest Source of addresses and the simplest format (GeoJSON lines). The OA files can contain the same Gid more than once. `geo ingest` keeps the last Place of a Gid, as Elasticsearch does in Pelias. A first pass without Admin lookup counts the Gids.
+3. **OSM**: venues, addresses and streets. The streets replace the Pelias `polylines` importer. The same pass writes the Road segments with their line geometry, the junctions (`highway=motorway_junction`) and the milestones (`highway=milestone`) for the Road index (`run.md` D36). The Pelias tag filter does not keep these objects.
+4. **Geonames** and **CSV**: last.
+
+### 3.2 OSM
+
+The input is the filtered PBF of the `osm-filter` Stage (`build.md` §3.1). The `osmpbf` crate reads it in parallel. The first pass writes the Node cache: 8 bytes per node, at offset `id × 8` in a sparse file. The second pass reads the ways and the relations, and it gets the node coordinates from the Node cache with `mmap`.
+
+**Caution:** For the full planet, make sure that the disk has about 100 GiB free for the Node cache. A full disk stops the Build.
+
+## 4. Requirements
+
+1. `geo ingest` must read only fetched files with a known version.
+2. The Manifest must give the version and the sha256 of each Source file.
+3. Each Place must go through the License filter.
+4. A Build of one country must give the same Gids as the Oracle for the same Sources. A difference must have a written reason.
+5. A failed Build must not write to `places/<week>/`.
+
+## 5. Decisions
+
+- **D19 Source order.** WOF, then OA, then OSM, then Geonames and CSV. The Admin lookup needs WOF first.
+- **D20 Node cache in a sparse file.** No LevelDB like `pbf2json`. One `mmap` sparse file, indexed by node id.
+- **D34 Pelias Gids, stable streets.** The Gids follow the Pelias rules (analysis journal §3.6), so a Pelias client keeps its ids. Exception: a street Gid comes from the OSM way id (`openstreetmap:street:way/<id>`), not from a counter.
+- **D35 Pelias importer rules, known faults corrected.** The tag filter, the names, the address extractor, the OA hash and the WOF fields follow the Pelias importers. The faults of the analysis journal §3.7 are corrected, each with a test.
+- **D21 License filter at ingest.** Each OA source has its own license. The License filter executes before the Admin lookup. Rules: `licensing.md` D22–D24.
+
+## 6. Interfaces
+
+```sh
+geo fetch --week 2026-W49 --region FR    # copy the Source versions into the Bucket
+geo ingest --week 2026-W49 --region FR   # write places/2026-W49/
+```
+
+| Source | Format | Crate |
+|---|---|---|
+| WOF | SQLite distributions | `rusqlite` |
+| OA | global collection ZIP of GeoJSON lines | `zip`, `serde_json` |
+| OSM | PBF | `osmpbf` |
+| Geonames | TSV | `csv` |
+| Overture (candidate) | GeoParquet | `parquet` |
+
+## 7. Remaining work
+
+- WOF: the alias filter by substring and the use of the first hierarchy only stay for parity. Correct them (D35), each with a test, then explain the new differences with the Oracle.
+- Admin lookup: two polygons of one layer can contain the point. Then Pelias takes the first in the `rbush` order, and `admin` takes the first in the read order. 0.2 % of a Belgian sample of 20,000 Places differs for this reason (`compare_admin`). Choose a rule, for example the smallest polygon.
+- Admin lookup: `usePostalCities` is not ported. Pelias applies it only to USA, NLD and the US territories.
+- OA: the License filter (D21) is not in the code yet. Each OA Place gets the license `openaddresses:<file>`.
+- OA: the CSV format, the AU/NZ unit split and the G-NAF concordance are not ported. The street analyzer `cleanup_v2` for `en` countries is not ported.
+- OSM: the Node cache is in memory (4.5 GiB of RAM for Belgium), not the sparse file of D20. Write the sparse file before a planet Build.
+- Time and memory for Belgium: 236 s and 10.7 GiB at peak, on 16 cores (journal `2026-12-03-ingest-benchmark-belgium.md`). The Sources alone take 96 s. The Sources wait when the writer builds the Arrow columns of a batch. Build them on the pool. The PBF is read five times (three for venues and addresses, two for streets).
+- OSM streets: the street gid is `polyline:<line number>`, as in Pelias, not `way/<id>` (D34). One street can join many ways. Choose the way id for the gid, for example the smallest.
+- Deduplication rule inside the `open` Partition (OA, Geonames, WOF). Between Partitions, the server removes the duplicates at query time (`run.md` §3.1).
+- Overture addresses and places as Sources: they contain only permissive licenses. Compare their coverage with OA on France.

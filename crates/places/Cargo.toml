@@ -1,0 +1,15 @@
+[package]
+name = "places"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arrow-array = "60"
+arrow-schema = "60"
+geo-types.workspace = true
+model = { path = "../model" }
+rayon = "1"
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+serde.workspace = true
+serde_json.workspace = true
