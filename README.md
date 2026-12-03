@@ -110,4 +110,4 @@ Start with [`docs/architecture/overview.md`](docs/architecture/overview.md). The
 
 ## Credits
 
-PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).
+PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. The licenses of the code that we port or ship are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).

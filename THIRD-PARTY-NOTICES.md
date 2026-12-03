@@ -1,0 +1,38 @@
+# Third-party notices
+
+PNeX Pelias ports logic and tables from the projects below, or ships their files. Each project keeps its license. The data sources (OpenStreetMap, OpenAddresses, Who's On First, Geonames) have their own licenses: see `docs/architecture/licensing.md`.
+
+| Project | What PNeX Pelias uses | Where | License |
+|---|---|---|---|
+| [Pelias](https://github.com/pelias) (api, model, schema, placeholder, pip-service) | the logic of the sanitizers, queries, dedupe, labels and analyzers | `crates/` | MIT, Copyright (c) 2014 Pelias Contributors |
+| [remove-accents](https://github.com/tyxla/remove-accents) 0.4.2 | the accent table | `crates/server/src/data/accents.json` | MIT, Copyright (c) 2015 Marin Atanasov |
+| [iso-639-3](https://github.com/wooorm/iso-639-3) 1.2.0 | the language table | `crates/server/src/data/languages.json` | MIT, Copyright (c) 2014 Titus Wormer |
+| [locale](https://github.com/jed/locale) 0.1.0 | the best match of `Accept-Language` | `crates/server/src/sanitize.rs` | MIT, Copyright (c) 2012 Jed Schmidt |
+| [geolib](https://github.com/manuelbieh/geolib) 3.3.14 | the distance formula of `/v1/reverse` | `crates/server/src/lib.rs` | MIT, Copyright (c) 2018 Manuel Bieh |
+| [MapLibre GL JS](https://github.com/maplibre/maplibre-gl-js) 6.10.0 | the map of the Dashboard | `crates/ui/assets/maplibre/` (license in `LICENSE.txt`) | BSD-3-Clause, Copyright (c) 2023 MapLibre contributors |
+| [IBM Plex](https://github.com/IBM/plex) | the fonts of the Dashboard | `crates/ui/style/fonts.css` (license in `fonts-OFL.txt`) | SIL Open Font License 1.1, Copyright 2019 IBM Corp. |
+| PNeX front (pnex-rust) | the shell, tokens and primitives of the Dashboard | `crates/ui/` | MIT, same author |
+
+[OpenFreeMap](https://openfreemap.org) gives the map tiles of the Dashboard. The data is © OpenStreetMap contributors (ODbL) and © OpenMapTiles.
+
+## MIT License
+
+The MIT projects above use this text, with their own copyright line.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
