@@ -16,7 +16,11 @@ This record gives the time and the size of the first full Index of Belgium, and 
 | `index_places`, total | 242 s | 2.4 GiB | 354 % | 3.6 GiB |
 | Oracle Elasticsearch index `pelias` (12,763,360 documents) | in the 36 min 22 s of the Pelias import | | | 3.0 GiB |
 
-`index_places` builds the two Partitions one after the other. The two Partitions can be built at the same time.
+`index_places` built the two Partitions one after the other. After commit `18d8b9a`, it builds them at the same time:
+
+| Step | Time | Peak memory | CPU |
+|---|---|---|---|
+| `index_places`, two Partitions at the same time | 180 s | 3.4 GiB | 578 % |
 
 The Index does not contain the `cell` field yet (D7).
 
