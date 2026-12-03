@@ -16,6 +16,17 @@ const CASES: &[&str] = &[
     "text=x&sources=wof&layers=address", "text=12+x&sources=osm,wof", "text=x&sources=OSM,-oa", "text=x&foo=1&bar=2",
     "text=x&private=true", "text=x&private=1", "text=x&private=yes", "text=%E2%91%A0+Main%E2%80%8B+%F0%9F%98%80st",
     "text=x&sources=osm&layers=venue,street", "text=1+2+3", "text=x&debug=1",
+    "text=x&focus.point.lat=91&focus.point.lon=10", "text=x&focus.point.lat=45", "text=x&focus.point.lat=a&focus.point.lon=1",
+    "text=x&focus.point.lat=181.5&focus.point.lon=370", "text=x&focus.point.lat=+12.5e1x&focus.point.lon=.5",
+    "text=x&boundary.rect.min_lat=50&boundary.rect.max_lat=51&boundary.rect.min_lon=4&boundary.rect.max_lon=5",
+    "text=x&boundary.rect.min_lat=51&boundary.rect.max_lat=50&boundary.rect.min_lon=4&boundary.rect.max_lon=5",
+    "text=x&boundary.rect.min_lat=-95&boundary.rect.max_lat=50&boundary.rect.min_lon=4&boundary.rect.max_lon=5",
+    "text=x&boundary.rect.min_lat=50&boundary.rect.max_lat=51", "text=x&boundary.circle.lat=50&boundary.circle.lon=4",
+    "text=x&boundary.circle.radius=10", "text=x&boundary.circle.radius=10&boundary.circle.lat=50&boundary.circle.lon=4",
+    "text=x&boundary.country=BE", "text=x&boundary.country=bel,fr", "text=x&boundary.country=", "text=x&boundary.country=,",
+    "text=x&boundary.country=XX,YY", "text=x&boundary.country=XK", "text=x&categories=food,Retail", "text=x&categories=",
+    "text=x&boundary.gid=whosonfirst:locality:101748101", "text=x&boundary.gid=a:b", "text=x&boundary.gid=",
+    "text=x&boundary.gid=a::b:c:d:e",
 ];
 
 fn main() {
@@ -38,7 +49,9 @@ fn main() {
         let g = &theirs["geocoding"];
         let query: Vec<(String, String)> = url_pairs(case);
         let ours = server::sanitize::search(&query, &tm, &[("focus.point.lat", "50.85"), ("focus.point.lon", "4.35")]);
-        let keys = ["text", "size", "layers", "sources", "private", "lang", "querySize"];
+        let keys = ["text", "size", "layers", "sources", "private", "lang", "querySize", "focus.point.lat", "focus.point.lon",
+            "boundary.rect.min_lat", "boundary.rect.max_lat", "boundary.rect.min_lon", "boundary.rect.max_lon", "boundary.circle.lat",
+            "boundary.circle.lon", "boundary.circle.radius", "boundary.country", "categories", "boundary.gid"];
         let pick = |m: &Value| -> BTreeMap<&str, Value> { keys.iter().filter_map(|k| m.get(*k).map(|v| (*k, v.clone()))).collect() };
         let a = (pick(&Value::Object(ours.clean.clone())), json!(ours.errors), json!(ours.warnings));
         let b = (pick(&g["query"]), g.get("errors").cloned().unwrap_or(json!([])), g.get("warnings").cloned().unwrap_or(json!([])));

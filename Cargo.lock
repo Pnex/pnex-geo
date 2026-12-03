@@ -1628,6 +1628,7 @@ dependencies = [
  "axum",
  "index",
  "ingest",
+ "isocountry",
  "serde_json",
  "tokio",
  "unicode-normalization",

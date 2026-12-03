@@ -1,5 +1,5 @@
 //! The Pelias sanitizers of `/v1/search` (`pelias/api` `sanitizer/search.js`, MIT).
-//! Not ported yet: `geo_search`, `boundary_country`, `categories`, `boundary_gid`, `request_language`.
+//! Not ported yet: `request_language`, and `geonames_warnings` (it needs `parsed_text`).
 
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -60,7 +60,8 @@ pub fn search(query: &[(String, String)], tm: &TypeMapping, defaults: &[(&str, &
         }
         vs.len() == 1
     });
-    let get = |k: &str| raw.iter().find(|(key, _)| key == k).map(|(_, v)| v[0].as_str());
+    let raw = Raw(raw);
+    let get = |k: &str| raw.get(k);
 
     text(get("text"), &mut s);
     size(get("size"), &mut s);
@@ -69,9 +70,15 @@ pub fn search(query: &[(String, String)], tm: &TypeMapping, defaults: &[(&str, &
     address_layer_filter(tm, &mut s);
     sources_and_layers(tm, &mut s);
     s.clean.insert("private".into(), json!(get("private").is_some_and(|v| v == "true" || v == "1")));
+    if let Err(e) = geo_search(&raw, &mut s.clean) {
+        s.errors.push(e);
+    }
+    boundary_country(get("boundary.country"), &mut s);
+    categories(get("categories"), &mut s);
     // shortcut: `request_language` gives the English default; read `lang` and `Accept-Language` when the route needs them.
     s.clean.insert("lang".into(), json!({ "name": "English", "iso6391": "en", "iso6393": "eng", "via": "default", "defaulted": true }));
-    for (k, _) in &raw {
+    boundary_gid(get("boundary.gid"), &mut s);
+    for (k, _) in &raw.0 {
         if !EXPECTED.contains(&k.as_str()) {
             s.warnings.push(format!("Invalid Parameter: {k}"));
         }
@@ -261,5 +268,190 @@ fn sources_and_layers(tm: &TypeMapping, s: &mut Sanitized) {
     }
     if !any {
         s.errors.extend(errors);
+    }
+}
+
+/// The query parameters after `single_scalar_parameters`: one value per key.
+struct Raw(Vec<(String, Vec<String>)>);
+
+impl Raw {
+    fn get(&self, k: &str) -> Option<&str> {
+        self.0.iter().find(|(key, _)| key == k).map(|(_, v)| v[0].as_str())
+    }
+}
+
+/// JavaScript `parseFloat`: the longest number at the start, after the white space.
+pub fn parse_float(s: &str) -> f64 {
+    let t = s.trim_start();
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
+    }
+    if t[i..].starts_with("Infinity") {
+        return if t.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i > start
+    };
+    let mut ok = digits(&mut i);
+    if i < b.len() && b[i] == b'.' {
+        let mut j = i + 1;
+        if digits(&mut j) || ok {
+            ok = true;
+            i = j;
+        }
+    }
+    if !ok {
+        return f64::NAN;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        if digits(&mut j) {
+            i = j;
+        }
+    }
+    t[..i].parse().unwrap_or(f64::NAN)
+}
+
+/// A JavaScript number in a message: `50` and not `50.0`.
+fn js(n: f64) -> String {
+    if n.is_nan() { "NaN".into() } else { format!("{n}") }
+}
+
+/// `sanitizer/_groups.js`: all the keys, none of them, or an error.
+fn group(raw: &Raw, keys: &[String], required: bool) -> Result<bool, String> {
+    let n = keys.iter().filter(|k| raw.get(k).is_some()).count();
+    if n == keys.len() {
+        return Ok(true);
+    }
+    if n == 0 && !required {
+        return Ok(false);
+    }
+    let adjective = if keys.len() > 2 { "all" } else { "both" };
+    Err(format!("parameters {} and {} must {adjective} be specified", keys[..keys.len() - 1].join(", "), keys[keys.len() - 1]))
+}
+
+fn coord(raw: &Raw, key: &str, clean: &mut Map<String, Value>) -> Result<f64, String> {
+    let v = parse_float(raw.get(key).unwrap_or(""));
+    if !v.is_finite() {
+        return Err(format!("missing param '{key}'"));
+    }
+    clean.insert(key.into(), index::place::js_numbers(&json!(v)));
+    Ok(v)
+}
+
+/// `sanitizer/wrap.js`.
+fn wrap(lat: f64, lon: f64) -> (f64, f64) {
+    let quadrant = ((lat.abs() / 90.0).floor() as i64) % 4;
+    let pole = if lat > 0.0 { 90.0 } else { -90.0 };
+    let offset = lat % 90.0;
+    let (lat2, mut lon2) = match quadrant {
+        0 => (offset, lon),
+        1 => (pole - offset, lon + 180.0),
+        2 => (-offset, lon + 180.0),
+        _ => (-pole + offset, lon),
+    };
+    if lon2 > 180.0 || lon2 <= -180.0 {
+        lon2 -= ((lon2 + 180.0) / 360.0).floor() * 360.0;
+    }
+    (lat2, lon2)
+}
+
+fn point(raw: &Raw, prefix: &str, clean: &mut Map<String, Value>, required: bool) -> Result<(), String> {
+    let keys = [format!("{prefix}.lat"), format!("{prefix}.lon")];
+    if !group(raw, &keys, required)? {
+        return Ok(());
+    }
+    let (lat, lon) = wrap(coord(raw, &keys[0], clean)?, coord(raw, &keys[1], clean)?);
+    clean.insert(keys[0].clone(), index::place::js_numbers(&json!(lat)));
+    clean.insert(keys[1].clone(), index::place::js_numbers(&json!(lon)));
+    Ok(())
+}
+
+/// `sanitizer/_geo_search.js` (`_geo_common.js`): the first error stops it.
+fn geo_search(raw: &Raw, clean: &mut Map<String, Value>) -> Result<(), String> {
+    point(raw, "focus.point", clean, false)?;
+    let p = "boundary.rect";
+    let keys: Vec<String> = ["min_lat", "max_lat", "min_lon", "max_lon"].iter().map(|k| format!("{p}.{k}")).collect();
+    if group(raw, &keys, false)? {
+        let v = |k: &str| parse_float(raw.get(&format!("{p}.{k}")).unwrap_or(""));
+        for d in ["lat", "lon"] {
+            let (max, min) = (v(&format!("max_{d}")), v(&format!("min_{d}")));
+            if max <= min {
+                return Err(format!("{p}.min_{d} ({}) must be less than {p}.max_{d} ({})", js(min), js(max)));
+            }
+        }
+        for (d, range) in [("lat", 90.0), ("lon", 180.0)] {
+            for m in ["min", "max"] {
+                let x = v(&format!("{m}_{d}"));
+                if x.abs() > range {
+                    return Err(format!("{p}.{m}_{d} value {} is outside range -{range},{range}", js(x)));
+                }
+            }
+        }
+        for k in &keys {
+            coord(raw, k, clean)?;
+        }
+    }
+    if raw.get("boundary.circle.radius").is_some() {
+        coord(raw, "boundary.circle.radius", clean)?;
+        point(raw, "boundary.circle", clean, true)
+    } else {
+        point(raw, "boundary.circle", clean, false)
+    }
+}
+
+/// `sanitizer/_boundary_country.js`.
+fn boundary_country(raw: Option<&str>, s: &mut Sanitized) {
+    let Some(raw) = raw else { return };
+    if raw.is_empty() {
+        s.errors.push("boundary.country is not a string".into());
+        return;
+    }
+    // shortcut: the ISO table of `isocountry`, not the 249 codes of `helper/iso3166.js`; compare them if a code differs.
+    let iso3 = |c: &str| {
+        isocountry::CountryCode::for_alpha2_caseless(c).or_else(|_| isocountry::CountryCode::for_alpha3_caseless(c)).ok().map(|c| c.alpha3())
+    };
+    let countries: Vec<&str> = raw.split(',').filter(|c| !c.is_empty()).collect();
+    let invalid: Vec<&&str> = countries.iter().filter(|c| iso3(c).is_none()).collect();
+    if countries.is_empty() {
+        s.errors.push("boundary.country is empty".into());
+    } else if !invalid.is_empty() {
+        s.errors.extend(invalid.iter().map(|c| format!("{c} is not a valid ISO2/ISO3 country code")));
+    } else {
+        s.clean.insert("boundary.country".into(), json!(countries.iter().filter_map(|c| iso3(c)).collect::<Vec<_>>()));
+    }
+}
+
+/// `sanitizer/_categories.js` with all the categories valid.
+fn categories(raw: Option<&str>, s: &mut Sanitized) {
+    let Some(raw) = raw else { return };
+    let cats: Vec<String> = raw.split(',').map(|c| c.to_lowercase().trim().to_owned()).filter(|c| !c.is_empty()).collect();
+    if cats.is_empty() {
+        s.warnings.push("Categories parameter left blank, showing results from all categories.".into());
+    }
+    s.clean.insert("categories".into(), json!(cats));
+}
+
+/// `sanitizer/_boundary_gid.js`: `clean` keeps the id part.
+fn boundary_gid(raw: Option<&str>, s: &mut Sanitized) {
+    let Some(raw) = raw else { return };
+    if raw.is_empty() {
+        s.errors.push("boundary.gid is not a string".into());
+        return;
+    }
+    let fields: Vec<&str> = raw.split(':').filter(|x| !x.is_empty()).collect();
+    if (3..5).contains(&fields.len()) {
+        s.clean.insert("boundary.gid".into(), json!(fields[2..].join(":")));
+    } else {
+        s.errors.push(format!("{raw} does not follow source:layer:id format"));
     }
 }
