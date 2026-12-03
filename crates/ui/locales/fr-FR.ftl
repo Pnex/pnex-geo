@@ -70,3 +70,9 @@ api-type = Type
 api-description = Description
 api-example = Exemple
 api-required = Obligatoire
+api-search = Chercher une route, un paramètre ou un mot
+api-count = { $count ->
+    [one] 1 route
+   *[other] { $count } routes
+}
+api-none = Aucune route ne correspond à la recherche.

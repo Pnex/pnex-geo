@@ -43,3 +43,8 @@ pub fn X(class: String) -> Element {
 pub fn Book(class: String) -> Element {
     rsx! { Icon { class, d: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" } }
 }
+
+#[component]
+pub fn ChevronRight(class: String) -> Element {
+    rsx! { Icon { class, d: "m9 18 6-6-6-6" } }
+}

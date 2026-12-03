@@ -3,7 +3,7 @@ use dioxus_i18n::t;
 use serde_json::Value;
 
 use super::{PageHeader, enc};
-use crate::{api, ui};
+use crate::{api, icons, ui};
 
 const SPEC: &str = "/v1/openapi.json";
 
@@ -29,9 +29,20 @@ fn Spec(spec: Value) -> Element {
         .as_object()
         .into_iter()
         .flatten()
-        .flat_map(|(path, item)| item.as_object().into_iter().flatten().map(move |(m, op)| (path.clone(), m.clone(), op.clone())))
+        .flat_map(|(path, item)| {
+            item.as_object()
+                .into_iter()
+                .flatten()
+                .map(move |(m, op)| (path.clone(), m.clone(), op.clone()))
+        })
         .collect();
     ops.sort_by_key(|(path, _, op)| (op["tags"][0] != "Geocoding", path.clone()));
+    let mut query = use_signal(String::new);
+    let q = query().trim().to_lowercase();
+    let shown: Vec<_> = ops
+        .into_iter()
+        .filter(|(path, method, op)| matches(&q, path, method, op))
+        .collect();
     rsx! {
         div { class: "mb-6 flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between {ui::PANEL}",
             div { class: "min-w-0",
@@ -47,12 +58,37 @@ fn Spec(spec: Value) -> Element {
                 a { class: ui::BTN_SECONDARY, href: SPEC, target: "_blank", {t!("api-open")} }
             }
         }
-        div { class: "space-y-4",
-            for (path , method , op) in ops {
-                Operation { key: "{method} {path}", path, method, op }
+        div { class: "mb-4 flex flex-col gap-2 sm:flex-row sm:items-center",
+            input {
+                class: "sm:max-w-md {ui::INPUT}",
+                r#type: "search",
+                placeholder: t!("api-search"),
+                aria_label: t!("api-search"),
+                value: "{query}",
+                oninput: move |e| query.set(e.value()),
+            }
+            span { class: "text-sm text-slate", {t!("api-count", count: shown.len())} }
+        }
+        if shown.is_empty() {
+            div { class: "rounded-lg border border-dashed border-line-strong p-6 text-sm text-slate", {t!("api-none")} }
+        }
+        div { class: "space-y-3",
+            for (path , method , op) in shown {
+                Operation { key: "{method} {path}", path, method, op, found: !q.is_empty() }
             }
         }
     }
+}
+
+/// True if the words of `q` (lowercase) are all in the path, the method, the texts or the parameters of the route.
+/// The examples do not count: the example response of `/v1/place` contains "country".
+fn matches(q: &str, path: &str, method: &str, op: &Value) -> bool {
+    let mut text = format!("{method} {path} {} {}", op["summary"], op["description"]);
+    for p in op["parameters"].as_array().into_iter().flatten() {
+        text += &format!(" {} {}", p["name"], p["description"]);
+    }
+    let text = text.to_lowercase();
+    q.split_whitespace().all(|w| text.contains(w))
 }
 
 /// A request with the example of each required parameter.
@@ -75,14 +111,24 @@ fn example(p: &Value) -> String {
 }
 
 #[component]
-fn Operation(path: String, method: String, op: Value) -> Element {
+fn Operation(path: String, method: String, op: Value, found: bool) -> Element {
+    let mut open = use_signal(|| false);
+    let expanded = open() || found;
     let params = op["parameters"].as_array().cloned().unwrap_or_default();
     let responses = op["responses"].as_object().cloned().unwrap_or_default();
     let try_url = example_url(&path, &op);
     let cell = "px-3 py-2 align-top text-sm text-ink";
     rsx! {
         section { class: ui::PANEL,
-            div { class: "flex flex-wrap items-center gap-3 border-b border-line px-4 py-3",
+            div { class: if expanded { "flex flex-wrap items-center gap-3 border-b border-line px-4 py-3" } else { "flex flex-wrap items-center gap-3 px-4 py-3" },
+                button {
+                    class: "-ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate hover:bg-gray-100 hover:text-ink",
+                    r#type: "button",
+                    aria_expanded: if expanded { "true" } else { "false" },
+                    aria_label: "{method} {path}",
+                    onclick: move |_| open.toggle(),
+                    icons::ChevronRight { class: if expanded { "h-4 w-4 rotate-90 transition-transform" } else { "h-4 w-4 transition-transform" } }
+                }
                 span { class: "rounded bg-signal-soft px-2 py-0.5 font-mono text-xs font-semibold uppercase text-signal", "{method}" }
                 code { class: "font-mono text-sm font-semibold text-ink", "{path}" }
                 span { class: "text-sm text-slate", {op["summary"].as_str().unwrap_or("")} }
@@ -90,6 +136,7 @@ fn Operation(path: String, method: String, op: Value) -> Element {
                     a { class: "ml-auto {ui::BTN_GHOST}", href: "{url}", target: "_blank", {t!("api-try")} }
                 }
             }
+            if expanded {
             div { class: "space-y-4 px-4 py-3",
                 if let Some(d) = op["description"].as_str() {
                     p { class: "text-sm text-slate", Text { text: d.to_string() } }
@@ -128,6 +175,7 @@ fn Operation(path: String, method: String, op: Value) -> Element {
                         ui::LabelTag { key: "{code}", name: code.clone(), value: r["description"].as_str().map(|d| d.replace('`', "")) }
                     }
                 }
+            }
             }
         }
     }
@@ -169,7 +217,27 @@ mod tests {
             {"name": "point.lat", "in": "query", "required": true, "example": 50.8},
             {"name": "lang", "in": "query", "required": false, "example": "fr"},
             {"name": "ids", "in": "query", "required": true, "example": "a:b:c d"}]});
-        assert_eq!(super::example_url("/v1/x", &op).unwrap(), "/v1/x?point.lat=50.8&ids=a:b:c%20d");
-        assert_eq!(super::schema_type(&json!({"type": "integer", "minimum": 1, "maximum": 40, "default": 10})), "integer 1…40 (10)");
+        assert_eq!(
+            super::example_url("/v1/x", &op).unwrap(),
+            "/v1/x?point.lat=50.8&ids=a:b:c%20d"
+        );
+        assert!(super::matches(
+            "reverse lat",
+            "/v1/reverse",
+            "get",
+            &json!({"parameters": [{"name": "point.lat"}]})
+        ));
+        assert!(!super::matches(
+            "country",
+            "/v1/place",
+            "get",
+            &json!({"summary": "Places by gid"})
+        ));
+        assert_eq!(
+            super::schema_type(
+                &json!({"type": "integer", "minimum": 1, "maximum": 40, "default": 10})
+            ),
+            "integer 1…40 (10)"
+        );
     }
 }

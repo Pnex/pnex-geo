@@ -41,7 +41,7 @@ The Run serves the files of the Dashboard at `/ui`. An unknown path under `/ui` 
 
 The Search Tool shows the results on a map. A click on the map sends a reverse request for that point. The map is MapLibre GL 6.10 (`crates/ui/assets/maplibre`, BSD-3-Clause). The basemap is OpenFreeMap: public vector tiles of OpenStreetMap, with no key. The pip-service demo uses the CARTO raster tiles, but CARTO now asks for a key.
 
-The API Tool reads `/v1/openapi.json` and shows each route with its parameters and responses. It gives the download of the document and an example request per route. The test `openapi_lists_the_routes` makes sure that the document lists the routes of the router.
+The API Tool reads `/v1/openapi.json` and shows each route with its parameters and responses. Each route folds. A search field keeps the routes whose path, texts or parameters contain all the words. It gives the download of the document and an example request per route. The test `openapi_lists_the_routes` makes sure that the document lists the routes of the router.
 
 The theme can be light, dark or automatic. The language can be French or English. The browser keeps the two choices in `localStorage` (`pnex.theme`, `pnex.locale`), with the same keys as the PNeX front.
 
