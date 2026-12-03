@@ -77,6 +77,10 @@ impl AdminIndex {
         }
     }
 
+    pub fn areas(&self) -> &[AdminArea] {
+        &self.areas
+    }
+
     pub fn len(&self) -> usize {
         self.areas.len()
     }

@@ -42,11 +42,39 @@ fn plane(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     (x * x + y * y).sqrt() * EARTH_MEAN_RADIUS
 }
 
+/// `view/boundary_gid.js`: a Place with `id` in one of its `parent.*_id` fields.
+pub fn parent_id(schema: &Schema, id: &str) -> Box<dyn Query> {
+    any_parent(schema, crate::PLACETYPES.iter().copied(), id)
+}
+
+/// A Place with one of `ids` in its `parent.country_id` field.
+pub fn parent_country(schema: &Schema, ids: &[String]) -> Box<dyn Query> {
+    let field = schema.get_field("parent_country_id").expect("field of the schema");
+    Box::new(BooleanQuery::new(
+        ids.iter()
+            .map(|id| -> (Occur, Box<dyn Query>) {
+                (Occur::Should, Box::new(TermQuery::new(Term::from_field_text(field, id), IndexRecordOption::Basic)))
+            })
+            .collect(),
+    ))
+}
+
+fn any_parent<'a>(schema: &Schema, placetypes: impl Iterator<Item = &'a str>, id: &str) -> Box<dyn Query> {
+    Box::new(BooleanQuery::new(
+        placetypes
+            .map(|pt| -> (Occur, Box<dyn Query>) {
+                let field = schema.get_field(&format!("parent_{pt}_id")).expect("field of the schema");
+                (Occur::Should, Box::new(TermQuery::new(Term::from_field_text(field, id), IndexRecordOption::Basic)))
+            })
+            .collect(),
+    ))
+}
+
 /// One hit of `nearby`: the `plane` distance in meters, and the document.
 pub type Hit = (f64, DocAddress);
 
 /// The Places of one Partition at `radius_km` or less from the point, with one of `layers` and one of `sources`
-/// (no filter when empty), nearest first, at most `size`.
+/// (no filter when empty), and that match each query of `filters`, nearest first, at most `size`.
 #[allow(clippy::too_many_arguments)]
 pub fn nearby(
     searcher: &Searcher,
@@ -56,12 +84,13 @@ pub fn nearby(
     radius_km: f64,
     layers: &[String],
     sources: &[String],
+    filters: &[Box<dyn Query>],
     size: usize,
 ) -> tantivy::Result<Vec<Hit>> {
     // A smaller circle first: when it holds `size` Places, they are the nearest ones, and a dense area reads fewer
     // documents.
     for r in [radius_km / 16.0, radius_km / 4.0] {
-        let mut hits = within(searcher, schema, lat, lon, r, layers, sources)?;
+        let mut hits = within(searcher, schema, lat, lon, r, layers, sources, filters)?;
         // The filter uses `haversin` and the sort uses `plane`: keep a margin of 0.1 % for the difference.
         if hits.iter().filter(|h| h.0 <= r * 1000.0 * 0.999).count() >= size {
             hits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -69,14 +98,24 @@ pub fn nearby(
             return Ok(hits);
         }
     }
-    let mut hits = within(searcher, schema, lat, lon, radius_km, layers, sources)?;
+    let mut hits = within(searcher, schema, lat, lon, radius_km, layers, sources, filters)?;
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     hits.truncate(size);
     Ok(hits)
 }
 
 /// All the Places of one Partition in the circle, in no order.
-fn within(searcher: &Searcher, schema: &Schema, lat: f64, lon: f64, radius_km: f64, layers: &[String], sources: &[String]) -> tantivy::Result<Vec<Hit>> {
+#[allow(clippy::too_many_arguments)]
+fn within(
+    searcher: &Searcher,
+    schema: &Schema,
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+    layers: &[String],
+    sources: &[String],
+    filters: &[Box<dyn Query>],
+) -> tantivy::Result<Vec<Hit>> {
     let field = |n: &str| schema.get_field(n).expect("field of the schema");
     let cap = Cap::from_center_angle(&LatLng::from_degrees(lat, lon).into(), &Angle::from(Rad(radius_km * 1000.0 / EARTH_MEAN_RADIUS)));
     let coverer = RegionCoverer { min_level: 10, max_level: 16, level_mod: 2, max_cells: 32 };
@@ -94,6 +133,7 @@ fn within(searcher: &Searcher, schema: &Schema, lat: f64, lon: f64, radius_km: f
             must.push((Occur::Must, Box::new(BooleanQuery::new(any))));
         }
     }
+    must.extend(filters.iter().map(|f| (Occur::Must, f.box_clone())));
     let weight = BooleanQuery::new(must).weight(EnableScoring::disabled_from_searcher(searcher))?;
     let mut hits = Vec::new();
     for (segment, reader) in searcher.segment_readers().iter().enumerate() {

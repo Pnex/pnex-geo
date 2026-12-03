@@ -23,6 +23,11 @@ for i in range(60):
     lat = 49.55 + (i * 0.0331) % 1.9; lon = 2.6 + (i * 0.0617) % 3.7
     extra = ["&layers=locality", "&layers=region,county", "&layers=neighbourhood", "&layers=country", "&layers=localadmin&boundary.circle.radius=2", "&layers=coarse"][i % 6]
     cases.append(f"point.lat={lat:.5f}&point.lon={lon:.5f}{extra}")
+cases += ["point.lat=50.85&point.lon=4.35&boundary.country=BEL", "point.lat=50.85&point.lon=4.35&boundary.country=FR",
+          "point.lat=50.75&point.lon=2.9&boundary.country=FRA&size=5", "point.lat=50.75&point.lon=2.9&boundary.country=BE,FR&size=5",
+          "point.lat=50.85&point.lon=4.35&boundary.gid=whosonfirst:locality:101748101",
+          "point.lat=50.85&point.lon=4.35&boundary.gid=whosonfirst:neighbourhood:85797359&size=3",
+          "point.lat=50.85&point.lon=4.35&boundary.gid=whosonfirst:country:1&layers=address"]
 cases += ["point.lat=51.6&point.lon=2.5", "point.lat=51.4&point.lon=2.9&layers=address,locality", "point.lat=50.0&point.lon=10.0",
           "point.lat=50.85&point.lon=4.35&layers=locality,region", "point.lat=50.85&point.lon=4.35&layers=locality,venue&sources=wof",
           "point.lat=95&point.lon=4", "point.lat=50.85", "point.lat=50.85&point.lon=4.35&boundary.circle.radius=0.05", "point.lat=50.85&point.lon=4.35&boundary.circle.lat=1&foo=2"]

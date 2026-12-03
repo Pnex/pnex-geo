@@ -145,7 +145,7 @@ fn envelope(headers: &HeaderMap, query: Map<String, Value>, warnings: Vec<String
     (status, Json(body))
 }
 
-/// The `/v1/reverse` chain of `routes/v1.js`, without the coarse reverse.
+/// The `/v1/reverse` chain of `routes/v1.js`.
 async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let s = sanitize::reverse(&q, header, &data.types, &[]);
@@ -164,13 +164,28 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
         let sources = strings("sources").unwrap_or_default();
         let size = s.clean.get("size").and_then(Value::as_u64).unwrap_or(10) as usize;
         let query_size = s.clean.get("querySize").and_then(Value::as_u64).unwrap_or(20) as usize;
-        // shortcut: no coarse reverse (`controllers.coarse_reverse`) and no `boundary.country`, `boundary.gid` filters; port them next.
         let mut hits = Vec::new();
         if !layers.is_empty() {
             for (reader, schema) in &data.partitions {
                 let searcher = reader.searcher();
                 let radius = f("boundary.circle.radius").unwrap_or(1.0);
-                for (d, a) in index::reverse::nearby(&searcher, schema, lat, lon, radius, &layers, &sources, query_size).unwrap_or_default() {
+                let mut filters = Vec::new();
+                // `view/boundary_country.js` matches `parent.country_a`. The Admin lookup sets it from the country
+                // area, so the ids of the countries with these codes give the same Places.
+                if let Some(codes) = strings("boundary.country").filter(|c| !c.is_empty()) {
+                    let ids: Vec<String> = data
+                        .admin
+                        .areas()
+                        .iter()
+                        .filter(|a| a.placetype == "country" && a.abbr.as_ref().is_some_and(|x| codes.iter().any(|c| c.eq_ignore_ascii_case(x))))
+                        .map(|a| a.id.to_string())
+                        .collect();
+                    filters.push(index::reverse::parent_country(schema, &ids));
+                }
+                if let Some(gid) = s.clean.get("boundary.gid").and_then(Value::as_str) {
+                    filters.push(index::reverse::parent_id(schema, gid));
+                }
+                for (d, a) in index::reverse::nearby(&searcher, schema, lat, lon, radius, &layers, &sources, &filters, query_size).unwrap_or_default() {
                     if let Ok(p) = index::place::stored(&searcher, schema, a) {
                         hits.push((d, p));
                     }
