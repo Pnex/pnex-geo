@@ -229,7 +229,7 @@ fn label(layer: &str, source: &str, name: Option<&str>, parent: &Value) -> Strin
 }
 
 /// Numbers as JavaScript writes them: an integer value has no `.0` (`4`, not `4.0`).
-fn js_numbers(v: &Value) -> Value {
+pub fn js_numbers(v: &Value) -> Value {
     match v {
         Value::Array(a) => Value::Array(a.iter().map(js_numbers).collect()),
         Value::Number(n) => match n.as_f64() {
