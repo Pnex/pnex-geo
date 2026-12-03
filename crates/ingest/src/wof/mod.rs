@@ -165,6 +165,48 @@ fn polygon(v: &Value) -> Option<Polygon> {
         .collect()
 }
 
+/// The English names that `placeholder` gives to `changeLanguage` (`prototype/wof.js`, MIT): WOF id -> the first
+/// `name:eng_x_preferred`, or `wof:label` in the US.
+/// shortcut: `isLikelyTransliterated` uses the own population only, not the population of the descendants; compute it if a name differs.
+pub fn english_names(dbs: &[impl AsRef<Path>], import_place: &[i64]) -> Result<HashMap<i64, String>, Box<dyn Error + Send + Sync>> {
+    let mut names = HashMap::new();
+    for db in dbs {
+        let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        for placetype in PLACETYPES.iter().filter(|p| !matches!(**p, "postalcode" | "empire")) {
+            let mut stmt = conn.prepare(&sql(placetype, import_place))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let (id, body): (i64, String) = (row.get(0)?, row.get(1)?);
+                let Ok(Value::Object(f)) = serde_json::from_str::<Value>(&body) else { continue };
+                let Some(Value::Object(p)) = f.get("properties") else { continue };
+                let has_point = |a: &str, b: &str| to_finite(p.get(a)).or(to_finite(p.get(b))).is_some();
+                if !is_active(p) || !has_point("lbl:latitude", "geom:latitude") || !has_point("lbl:longitude", "geom:longitude") {
+                    continue;
+                }
+                let name = if str_of(p, "iso:country") == Some("US") && str_of(p, "wof:label").is_some() {
+                    str_of(p, "wof:label").map(str::to_owned)
+                } else if transliterated(p) {
+                    None
+                } else {
+                    str_array(p, "name:eng_x_preferred").into_iter().next()
+                };
+                if let Some(n) = name {
+                    names.insert(id, n);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// `isLikelyTransliterated` of `placeholder`, without the descendant population.
+fn transliterated(p: &Map<String, Value>) -> bool {
+    let population = POPULATION_FIELDS.iter().find_map(|f| truthy_number(p.get(*f))).unwrap_or(0.0);
+    let megacity = p.get("wof:megacity").and_then(Value::as_f64) == Some(1.0);
+    let capital = matches!(p.get("wof:capital_of"), Some(Value::Array(a)) if !a.is_empty()) || matches!(p.get("wof:capital_of"), Some(Value::String(s)) if !s.is_empty());
+    p.contains_key("name:vol_x_preferred") && population < 2000.0 && !megacity && !capital
+}
+
 /// `isActiveRecord.js`.
 fn is_active(p: &Map<String, Value>) -> bool {
     let deprecated = p.get("edtf:deprecated").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());

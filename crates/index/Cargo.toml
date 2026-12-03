@@ -13,5 +13,6 @@ tantivy = "0.27"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+ingest = { path = "../ingest" }
 geo-types.workspace = true
 places = { path = "../places" }

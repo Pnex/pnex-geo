@@ -36,8 +36,34 @@ fn first(v: &Value) -> Option<&str> {
     v.as_array()?.first()?.as_str().filter(|s| !s.is_empty())
 }
 
-/// The GeoJSON Feature of one stored Place, for a request without `lang` change.
-/// shortcut: no `changeLanguage` (needs the Coarse geocoder, D32); port them next.
+/// `changeLanguage` for the default request language: WOF id -> name in that language.
+pub type Translations = std::collections::HashMap<i64, String>;
+
+/// `changeLanguage` (`pelias/api`, MIT): the Admin area names in the request language. A WOF Place also gets
+/// the name of its own Admin area. Without `lang` in the request, the language is English and the Place name stays.
+pub fn change_language(p: &mut Value, t: &Translations) {
+    let (layer, wof) = {
+        let gid = p["gid"].as_str().unwrap_or("");
+        (gid.split(':').nth(1).unwrap_or("").to_owned(), gid.starts_with("whosonfirst:"))
+    };
+    let mut own = None;
+    if let Some(parent) = p["parent"].as_object_mut() {
+        for (pt, refs) in parent.iter_mut() {
+            for r in refs.as_array_mut().into_iter().flatten() {
+                let Some(name) = r["id"].as_str().and_then(|id| id.parse().ok()).and_then(|id: i64| t.get(&id)) else { continue };
+                r["name"] = json!(name);
+                if *pt == layer && wof {
+                    own = Some(name.clone());
+                }
+            }
+        }
+    }
+    if let Some(n) = own {
+        p["name"]["default"] = json!([n]);
+    }
+}
+
+/// The GeoJSON Feature of one stored Place, after `change_language`.
 pub fn feature(p: &Value) -> Value {
     let gid = p["gid"].as_str().expect("gid");
     let mut parts = gid.splitn(3, ':');
@@ -119,9 +145,9 @@ pub fn feature(p: &Value) -> Value {
             props.insert("addendum".into(), Value::Object(decoded));
         }
     }
-    let mut f = json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": p["center"] }, "properties": props });
+    let mut f = json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": js_numbers(&p["center"]) }, "properties": props });
     if p["bbox"].is_array() {
-        f["bbox"] = p["bbox"].clone();
+        f["bbox"] = js_numbers(&p["bbox"]);
     }
     f
 }
@@ -200,4 +226,42 @@ fn label(layer: &str, source: &str, name: Option<&str>, parent: &Value) -> Strin
         parts.remove(1);
     }
     parts.join(", ").trim().to_owned()
+}
+
+/// Numbers as JavaScript writes them: an integer value has no `.0` (`4`, not `4.0`).
+fn js_numbers(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(js_numbers).collect()),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 9e15 => json!(f as i64),
+            _ => v.clone(),
+        },
+        _ => v.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translated_label_and_js_numbers() {
+        let r = |id: &str, name: &str, abbr: Option<&str>| json!([{ "id": id, "name": name, "abbr": abbr, "source": null }]);
+        let mut p = json!({
+            "gid": "openaddresses:address:x:1", "center": [4.0, 51.5],
+            "name": { "default": ["99A 's Hertogendijk"] },
+            "address": { "number": ["99A"], "street": ["'s Hertogendijk"] },
+            "parent": { "country": r("85632997", "Belgium", Some("BEL")), "region": r("85681715", "Antwerpen", Some("AN")),
+                        "locality": r("101748101", "Antwerpen", None) },
+        });
+        let mut t = Translations::new();
+        t.insert(101748101, "Antwerp".into());
+        change_language(&mut p, &t);
+        let f = feature(&p);
+        assert_eq!(f["properties"]["name"], "'s Hertogendijk 99A"); // flipped for BEL
+        // The region stays in the label because the translated locality name differs from it.
+        assert_eq!(f["properties"]["label"], "'s Hertogendijk 99A, Antwerp, AN, Belgium");
+        assert_eq!(f["properties"]["locality_gid"], "whosonfirst:locality:101748101");
+        assert_eq!(f["geometry"]["coordinates"].to_string(), "[4,51.5]");
+    }
 }
