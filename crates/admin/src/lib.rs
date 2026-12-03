@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 
 use model::{Hierarchy, Layer, ParentRef};
-use rstar::{RTree, primitives::GeomWithData, primitives::Rectangle};
+mod rbush;
+
+use rbush::{BBox, RBush};
 
 /// The layers that the lookup searches, from the most precise to the least precise (`pip/index.js`).
 pub const LAYERS: &[&str] = &[
@@ -36,19 +38,17 @@ pub struct AdminArea {
     pub polygons: Vec<Polygon>,
 }
 
-type Entry = GeomWithData<Rectangle<[f64; 2]>, (usize, usize)>;
-
 pub struct AdminIndex {
     areas: Vec<AdminArea>,
     by_id: HashMap<i64, usize>,
-    /// One R-tree per layer of `LAYERS`, on the bbox of each outer ring. Data: (area, polygon).
-    trees: Vec<RTree<Entry>>,
+    /// One `rbush` per layer of `LAYERS`, on the bbox of each outer ring. Data: (area, polygon).
+    trees: Vec<RBush<(usize, usize)>>,
 }
 
 impl AdminIndex {
     /// Builds the index. The outer rings are simplified at 0.0003° as in `simplifyGeometry.js`.
     pub fn new(mut areas: Vec<AdminArea>) -> AdminIndex {
-        let mut entries: Vec<Vec<Entry>> = vec![Vec::new(); LAYERS.len()];
+        let mut entries: Vec<Vec<(BBox, (usize, usize))>> = vec![Vec::new(); LAYERS.len()];
         for (a, area) in areas.iter_mut().enumerate() {
             for poly in &mut area.polygons {
                 if let Some(outer) = poly.first_mut() {
@@ -63,13 +63,13 @@ impl AdminIndex {
                     lo = [lo[0].min(pt[0]), lo[1].min(pt[1])];
                     hi = [hi[0].max(pt[0]), hi[1].max(pt[1])];
                 }
-                entries[layer].push(GeomWithData::new(Rectangle::from_corners(lo, hi), (a, p)));
+                entries[layer].push((BBox { min_x: lo[0], min_y: lo[1], max_x: hi[0], max_y: hi[1] }, (a, p)));
             }
         }
         AdminIndex {
             by_id: areas.iter().enumerate().map(|(i, a)| (a.id, i)).collect(),
             areas,
-            trees: entries.into_iter().map(RTree::bulk_load).collect(),
+            trees: entries.into_iter().map(RBush::load).collect(),
         }
     }
 
@@ -83,22 +83,18 @@ impl AdminIndex {
 
     /// The first area of `layer` whose polygon contains the point.
     fn hit(&self, layer: usize, lon: f64, lat: f64) -> Option<&AdminArea> {
-        let mut candidates: Vec<(usize, usize)> = self.trees[layer]
-            .locate_all_at_point([lon, lat])
-            .map(|e| e.data)
-            .collect();
-        // polygon-lookup returns the first match in R-tree order; ours is the read order, stable.
-        candidates.sort_unstable();
-        candidates
+        // polygon-lookup returns the first match in the `rbush` order.
+        self.trees[layer]
+            .search(&point(lon, lat))
             .into_iter()
-            .find(|&(a, p)| contains(&self.areas[a].polygons[p], lon, lat))
-            .map(|(a, _)| &self.areas[a])
+            .find(|&&(a, p)| contains(&self.areas[a].polygons[p], lon, lat))
+            .map(|&(a, _)| &self.areas[a])
     }
 
     /// The ids of all the areas of `layer` that contain the point, in read order.
     pub fn hits(&self, layer: &str, lon: f64, lat: f64) -> Vec<i64> {
         let Some(l) = LAYERS.iter().position(|x| *x == layer) else { return Vec::new() };
-        let mut c: Vec<(usize, usize)> = self.trees[l].locate_all_at_point([lon, lat]).map(|e| e.data).collect();
+        let mut c: Vec<(usize, usize)> = self.trees[l].search(&point(lon, lat)).into_iter().copied().collect();
         c.sort_unstable();
         c.into_iter().filter(|&(a, p)| contains(&self.areas[a].polygons[p], lon, lat)).map(|(a, _)| self.areas[a].id).collect()
     }
@@ -173,6 +169,10 @@ fn contains(poly: &Polygon, x: f64, y: f64) -> bool {
         Some((outer, holes)) => inside(outer) && !holes.iter().any(inside),
         None => false,
     }
+}
+
+fn point(lon: f64, lat: f64) -> BBox {
+    BBox { min_x: lon, min_y: lat, max_x: lon, max_y: lat }
 }
 
 /// `simplify-js` with `highQuality = true`: Ramer-Douglas-Peucker on squared distances.

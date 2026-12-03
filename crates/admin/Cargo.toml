@@ -6,4 +6,3 @@ license.workspace = true
 
 [dependencies]
 model = { path = "../model" }
-rstar = "0.14"

@@ -87,7 +87,6 @@ geo ingest --week 2026-W49 --region FR   # write places/2026-W49/
 ## 7. Remaining work
 
 - WOF: the alias filter by substring and the use of the first hierarchy only stay for parity. Correct them (D35), each with a test, then explain the new differences with the Oracle.
-- Admin lookup: two polygons of one layer can contain the point. Then Pelias takes the first in the `rbush` order, and `admin` takes the first in the read order. 0.2 % of a Belgian sample of 20,000 Places differs for this reason (`compare_admin`). Choose a rule, for example the smallest polygon.
 - Admin lookup: `usePostalCities` is not ported. Pelias applies it only to USA, NLD and the US territories.
 - OA: the License filter (D21) is not in the code yet. Each OA Place gets the license `openaddresses:<file>`.
 - OA: the CSV format, the AU/NZ unit split and the G-NAF concordance are not ported. The street analyzer `cleanup_v2` for `en` countries is not ported.
