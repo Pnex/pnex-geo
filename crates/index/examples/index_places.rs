@@ -45,7 +45,7 @@ fn main() {
                     panic!("{e}");
                 }
                 writer.commit().unwrap();
-                writer.wait_merging_threads().unwrap();
+                index::merge(&index, writer).unwrap();
                 let size: u64 = std::fs::read_dir(&dir)
                     .unwrap()
                     .map(|e| e.unwrap().metadata().unwrap().len())

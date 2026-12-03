@@ -186,6 +186,18 @@ pub fn create(dir: &Path, langs: &[&str]) -> tantivy::Result<(Index, IndexWriter
     Ok((index, writer))
 }
 
+/// Merges all the segments into one, after the last commit: a query then reads one term dictionary per field.
+pub fn merge(index: &Index, writer: IndexWriter) -> tantivy::Result<()> {
+    // The background merges change the segments: wait for them, then merge with a new writer.
+    writer.wait_merging_threads()?;
+    let mut writer: IndexWriter = index.writer(1 << 30)?;
+    let ids = index.searchable_segment_ids()?;
+    if ids.len() > 1 {
+        writer.merge(&ids).wait()?;
+    }
+    writer.wait_merging_threads()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
