@@ -1,5 +1,5 @@
 //! The Pelias sanitizers of `/v1/search` (`pelias/api` `sanitizer/search.js`, MIT).
-//! Not ported yet: `request_language`, and `geonames_warnings` (it needs `parsed_text`).
+//! Not ported yet: `geonames_warnings` (it needs `parsed_text`).
 
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -36,7 +36,7 @@ const EXPECTED: [&str; 19] = [
 ];
 
 /// `sanitizer/search.js` on the query parameters, in their order. `defaults` is `api.defaultParameters`.
-pub fn search(query: &[(String, String)], tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
+pub fn search(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
     let mut s = Sanitized::default();
     // `qs` keeps the first position of a key; a repeated key is an array.
     let mut raw: Vec<(String, Vec<String>)> = Vec::new();
@@ -75,14 +75,15 @@ pub fn search(query: &[(String, String)], tm: &TypeMapping, defaults: &[(&str, &
     }
     boundary_country(get("boundary.country"), &mut s);
     categories(get("categories"), &mut s);
-    // shortcut: `request_language` gives the English default; read `lang` and `Accept-Language` when the route needs them.
-    s.clean.insert("lang".into(), json!({ "name": "English", "iso6391": "en", "iso6393": "eng", "via": "default", "defaulted": true }));
     boundary_gid(get("boundary.gid"), &mut s);
     for (k, _) in &raw.0 {
         if !EXPECTED.contains(&k.as_str()) {
             s.warnings.push(format!("Invalid Parameter: {k}"));
         }
     }
+    // `middleware/requestLanguage.js` executes after the sanitizers.
+    let lang = request_language(get("lang"), accept_language, &mut s.warnings);
+    s.clean.insert("lang".into(), lang_json(&lang));
     // `middleware/sizeCalculator.js`.
     if let Some(n) = s.clean.get("size").and_then(Value::as_i64) {
         s.clean.insert("querySize".into(), json!(20.max(n * 2)));
@@ -454,4 +455,64 @@ fn boundary_gid(raw: Option<&str>, s: &mut Sanitized) {
     } else {
         s.errors.push(format!("{raw} does not follow source:layer:id format"));
     }
+}
+
+/// The languages with an ISO 639-1 code (`iso-639-3` 1.2.0, MIT, Titus Wormer): [639-1, name, 639-3].
+static LANGUAGES: std::sync::LazyLock<Vec<(String, String, String)>> =
+    std::sync::LazyLock::new(|| serde_json::from_str(include_str!("data/languages.json")).expect("valid languages"));
+
+/// The best language of a `locale` 0.1.0 list (`Accept-Language` form): the first one, by `q` score, whose
+/// language part has an ISO 639-1 code.
+fn best_locale(list: &str) -> Option<&'static (String, String, String)> {
+    let mut locales: Vec<(String, f64)> = list
+        .split(',')
+        .map(|item| {
+            let (locale, q) = item.split_once(';').map_or((item, None), |(l, q)| (l, Some(q)));
+            // `Locale`: the first run of ASCII letters is the language.
+            let language = locale.trim().split(|c: char| !c.is_ascii_alphabetic()).find(|s| !s.is_empty()).unwrap_or("").to_lowercase();
+            // `+q[2..] or 0`: a bad number gives 0.
+            let score = q.map_or(1.0, |q| q.get(2..).map(js_number).filter(|v| !v.is_nan()).unwrap_or(0.0));
+            (language, score)
+        })
+        .collect();
+    locales.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    locales.iter().find_map(|(l, _)| LANGUAGES.iter().find(|(c, _, _)| c == l))
+}
+
+/// JavaScript unary `+` on a string: the whole string, trimmed, is a number, or `NaN`.
+fn js_number(s: &str) -> f64 {
+    let t = s.trim();
+    if t.is_empty() {
+        return 0.0;
+    }
+    match parse_float(t) {
+        v if v.is_nan() => f64::NAN,
+        // `parseFloat` stops at the first bad character; `+` needs the whole string.
+        v if t.parse::<f64>().is_ok() || t.trim_start_matches(['+', '-']) == "Infinity" => v,
+        _ => f64::NAN,
+    }
+}
+
+/// `middleware/requestLanguage.js`: the `lang` parameter, then the `Accept-Language` header, then English.
+pub fn request_language(lang: Option<&str>, header: Option<&str>, warnings: &mut Vec<String>) -> index::place::Lang {
+    let found = |l: &(String, String, String), via: &str| index::place::Lang {
+        name: l.1.clone(),
+        iso6391: l.0.clone(),
+        iso6393: l.2.clone(),
+        via: via.into(),
+    };
+    for (value, via, warning) in [(lang, "querystring", "invalid language provided via querystring"), (header, "header", "invalid language provided via header")] {
+        let Some(v) = value.filter(|v| !v.is_empty()) else { continue };
+        match best_locale(v) {
+            Some(l) => return found(l, via),
+            None => warnings.push(warning.into()),
+        }
+    }
+    let en = LANGUAGES.iter().find(|(c, _, _)| c == "en").expect("English");
+    found(en, "default")
+}
+
+/// The `lang` object of `geocoding.query`.
+pub fn lang_json(l: &index::place::Lang) -> Value {
+    json!({ "name": l.name, "iso6391": l.iso6391, "iso6393": l.iso6393, "via": l.via, "defaulted": l.defaulted() })
 }

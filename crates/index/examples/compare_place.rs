@@ -8,8 +8,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (places, out, url) = (std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3]);
     let every: u64 = args[4].parse().unwrap();
-    let translations = ingest::wof::english_names(&args[6..], &[args[5].parse().unwrap()]).unwrap();
+    let translations = ingest::wof::names(&args[6..], &[args[5].parse().unwrap()]).unwrap();
     let limit: u64 = std::env::var("LIMIT").ok().map_or(u64::MAX, |s| s.parse().unwrap());
+    let en = index::place::Lang { name: "English".into(), iso6391: "en".into(), iso6393: "eng".into(), via: "default".into() };
     let (mut total, mut same, mut missing) = (0, 0, 0);
     let mut diffs = std::collections::BTreeMap::new();
     for (family, name) in [(LicenseFamily::Odbl, "odbl"), (LicenseFamily::Open, "open")] {
@@ -28,7 +29,7 @@ fn main() {
         .unwrap();
         for gid in gids {
             let mut stored = index::place::lookup(&searcher, &schema, &gid).unwrap().expect("in the Index");
-            index::place::change_language(&mut stored, &translations);
+            index::place::change_language(&mut stored, &translations, &en);
             let ours = index::place::feature(&stored);
             let body = std::process::Command::new("curl").args(["-s", "--get", &format!("{url}/v1/place"), "--data-urlencode", &format!("ids={gid}")]).output().unwrap().stdout;
             let r: Value = serde_json::from_slice(&body).unwrap();

@@ -165,11 +165,18 @@ fn polygon(v: &Value) -> Option<Polygon> {
         .collect()
 }
 
-/// The English names that `placeholder` gives to `changeLanguage` (`prototype/wof.js`, MIT): WOF id -> the first
-/// `name:eng_x_preferred`, or `wof:label` in the US.
+/// The names per language that `placeholder` gives to `changeLanguage` (`prototype/wof.js`, MIT): WOF id ->
+/// ISO 639-3 code -> the first `name:<lang>_x_preferred`. In the US, `eng` is `wof:label`.
 /// shortcut: `isLikelyTransliterated` uses the own population only, not the population of the descendants; compute it if a name differs.
-pub fn english_names(dbs: &[impl AsRef<Path>], import_place: &[i64]) -> Result<HashMap<i64, String>, Box<dyn Error + Send + Sync>> {
-    let mut names = HashMap::new();
+pub fn names(dbs: &[impl AsRef<Path>], import_place: &[i64]) -> Result<HashMap<i64, HashMap<String, String>>, Box<dyn Error + Send + Sync>> {
+    // `config/language/alternatives.js` and `blacklist.js` of `placeholder`.
+    const ALTERNATIVES: [(&str, &str); 20] = [
+        ("tib", "bod"), ("cze", "ces"), ("wel", "cym"), ("ger", "deu"), ("gre", "ell"), ("baq", "eus"), ("per", "fas"),
+        ("fre", "fra"), ("arm", "hye"), ("ice", "isl"), ("geo", "kat"), ("mac", "mkd"), ("mao", "mri"), ("may", "msa"),
+        ("bur", "mya"), ("dut", "nld"), ("rum", "ron"), ("slo", "slk"), ("alb", "sqi"), ("chi", "zho"),
+    ];
+    const BLACKLIST: [&str; 2] = ["unk", "vol"];
+    let mut out = HashMap::new();
     for db in dbs {
         let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         for placetype in PLACETYPES.iter().filter(|p| !matches!(**p, "postalcode" | "empire")) {
@@ -183,20 +190,34 @@ pub fn english_names(dbs: &[impl AsRef<Path>], import_place: &[i64]) -> Result<H
                 if !is_active(p) || !has_point("lbl:latitude", "geom:latitude") || !has_point("lbl:longitude", "geom:longitude") {
                     continue;
                 }
-                let name = if str_of(p, "iso:country") == Some("US") && str_of(p, "wof:label").is_some() {
-                    str_of(p, "wof:label").map(str::to_owned)
-                } else if transliterated(p) {
-                    None
-                } else {
-                    str_array(p, "name:eng_x_preferred").into_iter().next()
-                };
-                if let Some(n) = name {
-                    names.insert(id, n);
+                let mut names: HashMap<String, String> = HashMap::new();
+                if !transliterated(p) {
+                    for key in p.keys() {
+                        let Some(code) = key.strip_prefix("name:").and_then(|k| k.strip_suffix("_x_preferred")) else { continue };
+                        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_lowercase()) || BLACKLIST.contains(&code) {
+                            continue;
+                        }
+                        let lang = ALTERNATIVES.iter().find(|(a, _)| *a == code).map_or(code, |(_, b)| b);
+                        if lang != code && p.contains_key(&format!("name:{lang}_x_preferred")) {
+                            continue;
+                        }
+                        if let Some(first) = str_array(p, key).into_iter().next() {
+                            names.insert(lang.to_owned(), first);
+                        }
+                    }
+                }
+                if str_of(p, "iso:country") == Some("US")
+                    && let Some(label) = str_of(p, "wof:label")
+                {
+                    names.insert("eng".into(), label.to_owned());
+                }
+                if !names.is_empty() {
+                    out.insert(id, names);
                 }
             }
         }
     }
-    Ok(names)
+    Ok(out)
 }
 
 /// `isLikelyTransliterated` of `placeholder`, without the descendant population.

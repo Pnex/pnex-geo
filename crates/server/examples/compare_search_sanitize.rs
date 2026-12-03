@@ -26,7 +26,8 @@ const CASES: &[&str] = &[
     "text=x&boundary.country=BE", "text=x&boundary.country=bel,fr", "text=x&boundary.country=", "text=x&boundary.country=,",
     "text=x&boundary.country=XX,YY", "text=x&boundary.country=XK", "text=x&categories=food,Retail", "text=x&categories=",
     "text=x&boundary.gid=whosonfirst:locality:101748101", "text=x&boundary.gid=a:b", "text=x&boundary.gid=",
-    "text=x&boundary.gid=a::b:c:d:e",
+    "text=x&boundary.gid=a::b:c:d:e", "text=x&lang=fr", "text=x&lang=fr-BE", "text=x&lang=xx", "text=x&lang=",
+    "text=x&lang=nl;q=0.2,de;q=0.9", "text=x&lang=zz,es", "text=x&lang=eng", "text=x&lang=pt_BR",
 ];
 
 fn main() {
@@ -48,7 +49,7 @@ fn main() {
         let theirs: Value = serde_json::from_slice(&body).unwrap();
         let g = &theirs["geocoding"];
         let query: Vec<(String, String)> = url_pairs(case);
-        let ours = server::sanitize::search(&query, &tm, &[("focus.point.lat", "50.85"), ("focus.point.lon", "4.35")]);
+        let ours = server::sanitize::search(&query, None, &tm, &[("focus.point.lat", "50.85"), ("focus.point.lon", "4.35")]);
         let keys = ["text", "size", "layers", "sources", "private", "lang", "querySize", "focus.point.lat", "focus.point.lon",
             "boundary.rect.min_lat", "boundary.rect.max_lat", "boundary.rect.min_lon", "boundary.rect.max_lon", "boundary.circle.lat",
             "boundary.circle.lon", "boundary.circle.radius", "boundary.country", "categories", "boundary.gid"];

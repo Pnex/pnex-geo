@@ -93,12 +93,18 @@ fn sanitize_ids(raw: Option<&str>, types: &TypeMapping, errors: &mut Vec<String>
 async fn place(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
     let mut errors = Vec::new();
     let ids = sanitize_ids(q.get("ids").map(String::as_str), &data.types, &mut errors);
+    let mut warnings = Vec::new();
+    for k in q.keys().filter(|k| !matches!(k.as_str(), "ids" | "debug" | "private" | "categories" | "lang")) {
+        warnings.push(format!("Invalid Parameter: {k}"));
+    }
+    let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
+    let lang = sanitize::request_language(q.get("lang").map(String::as_str), header, &mut warnings);
     let mut features = Vec::new();
     for (source, layer, id) in ids.iter().flatten() {
         let gid = format!("{source}:{layer}:{id}");
         for (reader, schema) in &data.partitions {
             if let Ok(Some(mut p)) = index::place::lookup(&reader.searcher(), schema, &gid) {
-                index::place::change_language(&mut p, &data.translations);
+                index::place::change_language(&mut p, &data.translations, &lang);
                 features.push(index::place::feature(&p));
                 break;
             }
@@ -109,10 +115,12 @@ async fn place(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Quer
         query.insert("ids".into(), ids.iter().map(|(s, l, i)| json!({ "source": s, "layer": l, "id": i })).collect());
     }
     query.insert("private".into(), json!(false));
-    // shortcut: no `lang` parameter nor `Accept-Language` yet (sanitizer/_request_language.js): always the English default.
-    query.insert("lang".into(), json!({ "name": "English", "iso6391": "en", "iso6393": "eng", "via": "default", "defaulted": true }));
+    query.insert("lang".into(), sanitize::lang_json(&lang));
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
     let mut geocoding = json!({ "version": "0.2", "attribution": format!("http://{host}/attribution"), "query": query });
+    if !warnings.is_empty() {
+        geocoding["warnings"] = json!(warnings);
+    }
     if !errors.is_empty() {
         // `_.uniq` keeps every error: they are `Error` objects, unique by reference.
         geocoding["errors"] = json!(errors);

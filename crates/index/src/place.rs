@@ -36,12 +36,34 @@ fn first(v: &Value) -> Option<&str> {
     v.as_array()?.first()?.as_str().filter(|s| !s.is_empty())
 }
 
-/// `changeLanguage` for the default request language: WOF id -> name in that language.
-pub type Translations = std::collections::HashMap<i64, String>;
+/// The data of `changeLanguage`: WOF id -> ISO 639-3 code -> name (`ingest::wof::names`).
+pub type Translations = std::collections::HashMap<i64, std::collections::HashMap<String, String>>;
+
+/// The request language, as `middleware/requestLanguage.js` gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lang {
+    pub name: String,
+    pub iso6391: String,
+    pub iso6393: String,
+    /// `default`, `querystring` or `header`.
+    pub via: String,
+}
+
+impl Lang {
+    pub fn defaulted(&self) -> bool {
+        self.via == "default"
+    }
+}
 
 /// `changeLanguage` (`pelias/api`, MIT): the Admin area names in the request language. A WOF Place also gets
-/// the name of its own Admin area. Without `lang` in the request, the language is English and the Place name stays.
-pub fn change_language(p: &mut Value, t: &Translations) {
+/// the name of its own Admin area. When the request gives a language, the Place name in that language replaces
+/// `name.default`.
+pub fn change_language(p: &mut Value, t: &Translations, lang: &Lang) {
+    if !lang.defaulted()
+        && let Some(n) = p["name"].get(&lang.iso6391).and_then(|v| v.get(0)).cloned()
+    {
+        p["name"]["default"] = json!([n]);
+    }
     let (layer, wof) = {
         let gid = p["gid"].as_str().unwrap_or("");
         (gid.split(':').nth(1).unwrap_or("").to_owned(), gid.starts_with("whosonfirst:"))
@@ -50,7 +72,11 @@ pub fn change_language(p: &mut Value, t: &Translations) {
     if let Some(parent) = p["parent"].as_object_mut() {
         for (pt, refs) in parent.iter_mut() {
             for r in refs.as_array_mut().into_iter().flatten() {
-                let Some(name) = r["id"].as_str().and_then(|id| id.parse().ok()).and_then(|id: i64| t.get(&id)) else { continue };
+                let Some(name) =
+                    r["id"].as_str().and_then(|id| id.parse().ok()).and_then(|id: i64| t.get(&id)).and_then(|n| n.get(&lang.iso6393))
+                else {
+                    continue;
+                };
                 r["name"] = json!(name);
                 if *pt == layer && wof {
                     own = Some(name.clone());
@@ -255,8 +281,9 @@ mod tests {
                         "locality": r("101748101", "Antwerpen", None) },
         });
         let mut t = Translations::new();
-        t.insert(101748101, "Antwerp".into());
-        change_language(&mut p, &t);
+        t.insert(101748101, [("eng".to_owned(), "Antwerp".to_owned())].into());
+        let en = Lang { name: "English".into(), iso6391: "en".into(), iso6393: "eng".into(), via: "default".into() };
+        change_language(&mut p, &t, &en);
         let f = feature(&p);
         assert_eq!(f["properties"]["name"], "'s Hertogendijk 99A"); // flipped for BEL
         // The region stays in the label because the translated locality name differs from it.
