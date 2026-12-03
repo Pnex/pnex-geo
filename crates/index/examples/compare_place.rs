@@ -1,6 +1,6 @@
 //! Compares `place::feature` with the `/v1/place` of the Oracle API.
 //! Usage: compare_place <places dir> <index dir> <oracle url> [every n-th Place, default 150]. `LIMIT` as in `index_places`.
-//! Ignored: `label` and the Admin area names (the Oracle translates them with `changeLanguage`).
+//! Ignored: the Admin area names (the Oracle translates them with `changeLanguage`).
 
 use model::LicenseFamily;
 use serde_json::Value;
@@ -40,6 +40,9 @@ fn main() {
                 same += 1;
             } else {
                 let keys: Vec<&String> = b["properties"].as_object().unwrap().iter().chain(a["properties"].as_object().unwrap()).filter(|(k, _)| a["properties"][k.as_str()] != b["properties"][k.as_str()]).map(|(k, _)| k).collect();
+                if keys.iter().any(|k| *k == "label") && std::env::var("SHOW").is_ok() {
+                    println!("{} | {}", a["properties"]["label"], b["properties"]["label"]);
+                }
                 *diffs.entry(format!("{keys:?}")).or_insert(0) += 1;
             }
         }
@@ -50,7 +53,6 @@ fn main() {
 
 fn clean(mut f: Value) -> Value {
     let p = f["properties"].as_object_mut().unwrap();
-    p.remove("label");
     for pt in index::PLACETYPES {
         p.remove(pt);
     }

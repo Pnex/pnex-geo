@@ -746,6 +746,7 @@ dependencies = [
  "places",
  "serde_json",
  "tantivy",
+ "unicode-normalization",
 ]
 
 [[package]]

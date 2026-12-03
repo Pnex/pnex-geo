@@ -10,6 +10,7 @@ isocountry = "0.3"
 model = { path = "../model" }
 serde_json.workspace = true
 tantivy = "0.27"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 geo-types.workspace = true
