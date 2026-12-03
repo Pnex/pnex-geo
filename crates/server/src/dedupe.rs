@@ -1,0 +1,292 @@
+//! `middleware/dedupe.js` and `helper/diffPlaces.js` (`pelias/api`, MIT) on the stored Places.
+//! shortcut: no Geonames rules (`isGeonamesConcordanceSame`, `isGeonamesWithSelfParent`); add them with the Geonames Source.
+
+use serde_json::Value;
+
+/// `helper/placeTypes.js`.
+const PLACE_TYPES: [&str; 15] = [
+    "ocean", "marinearea", "continent", "empire", "country", "dependency", "macroregion", "region", "macrocounty", "county",
+    "localadmin", "locality", "borough", "neighbourhood", "postalcode",
+];
+
+/// `layerPreferences` of `diffPlaces.js`.
+const LAYER_PREFERENCES: [&str; 9] = ["country", "locality", "localadmin", "county", "region", "neighbourhood", "macrocounty", "macroregion", "empire"];
+
+/// `canonical_sources` of the default `pelias/config`.
+const CANONICAL_SOURCES: [&str; 4] = ["whosonfirst", "openstreetmap", "openaddresses", "geonames"];
+
+/// `getCanonicalLayers()`: the layers of the canonical sources in the default `pelias/config`.
+const CANONICAL_LAYERS: [&str; 21] = [
+    "continent", "empire", "country", "dependency", "macroregion", "region", "locality", "localadmin", "macrocounty", "county",
+    "macrohood", "borough", "neighbourhood", "microhood", "disputed", "venue", "postalcode", "ocean", "marinearea", "address", "street",
+];
+
+/// `remove-accents` 0.4.2 (MIT, Tyler Sanders): its map, in its order.
+static ACCENTS: std::sync::LazyLock<Vec<(String, String)>> =
+    std::sync::LazyLock::new(|| serde_json::from_str(include_str!("data/accents.json")).expect("valid accents"));
+
+fn remove_accents(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        // The regular expression of `remove-accents` tries the keys in their order.
+        match (!c.is_ascii()).then(|| ACCENTS.iter().find(|(k, _)| rest.starts_with(k.as_str()))).flatten() {
+            Some((k, v)) => {
+                out.push_str(v);
+                rest = &rest[k.len()..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// `normalizeString`.
+fn normalize_string(s: &str) -> String {
+    let lower = remove_accents(&crate::sanitize::normalize(s)).to_lowercase();
+    // `split(/[ ,-.]+/).join(' ')`: each run of the space and of `,` to `.` becomes one space.
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.chars() {
+        if matches!(c, ' ' | ',' | '-' | '.') {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `field.getArrayValue` then `getStringValue` of each value.
+fn strings(v: Option<&Value>) -> Vec<String> {
+    let s = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Array(a) => a.first().map_or(String::new(), |x| x.as_str().unwrap_or("").to_owned()),
+        _ => String::new(),
+    };
+    match v {
+        Some(Value::Array(a)) => a.iter().map(s).collect(),
+        Some(Value::Null) | None => vec![],
+        Some(Value::String(x)) if x.is_empty() => vec![],
+        Some(x) => vec![s(x)],
+    }
+}
+
+/// `isPropertyDifferent`: `None` is a missing property.
+fn property_different(a: Option<&Value>, b: Option<&Value>, normalizer: &dyn Fn(&str) -> String) -> bool {
+    if a.is_none() && b.is_none() {
+        return false;
+    }
+    let bs: Vec<String> = strings(b).iter().map(|x| normalizer(x)).collect();
+    !strings(a).iter().any(|x| bs.contains(&normalizer(x)))
+}
+
+fn layer(p: &Value) -> &str {
+    p["gid"].as_str().and_then(|g| g.split(':').nth(1)).unwrap_or("")
+}
+
+fn source(p: &Value) -> &str {
+    p["gid"].as_str().and_then(|g| g.split(':').next()).unwrap_or("")
+}
+
+fn country_a(p: &Value) -> &str {
+    p["parent"]["country"][0]["abbr"].as_str().unwrap_or("")
+}
+
+fn layer_different(a: &Value, b: &Value) -> bool {
+    let (la, lb) = (layer(a), layer(b));
+    if la == lb {
+        return false;
+    }
+    let loose = |l: &str| l == "venue" || !CANONICAL_LAYERS.contains(&l);
+    !(loose(la) && loose(lb) || LAYER_PREFERENCES.contains(&la) && LAYER_PREFERENCES.contains(&lb))
+}
+
+/// The `<placetype>_id` values of the Pelias `parent`.
+fn parent_ids(p: &Value, pt: &str) -> Option<Value> {
+    p["parent"].get(pt).map(|refs| refs.as_array().map_or(Value::Null, |a| a.iter().map(|r| r["id"].clone()).collect()))
+}
+
+fn parent_different(a: &Value, b: &Value) -> bool {
+    if !a["parent"].is_object() || !b["parent"].is_object() {
+        return false;
+    }
+    let us_state = |p: &Value| country_a(p) == "USA" && layer(p) == "region";
+    if (us_state(a) || us_state(b)) && !(us_state(a) && us_state(b)) {
+        return true;
+    }
+    let postal = layer(a) == "postalcode" && layer(b) == "postalcode";
+    let rank = |p: &Value| PLACE_TYPES.iter().position(|pt| *pt == layer(p)).map_or(f64::INFINITY, |r| r as f64);
+    let (r1, r2) = (rank(a), rank(b));
+    let max = if r1 == r2 && r1.is_finite() { r1 - 1.0 } else { r1.min(r2) };
+    PLACE_TYPES.iter().enumerate().any(|(r, pt)| {
+        if r as f64 > max || postal && !matches!(*pt, "country" | "dependency") {
+            return false;
+        }
+        property_different(parent_ids(a, pt).as_ref(), parent_ids(b, pt).as_ref(), &normalize_string)
+    })
+}
+
+/// `layerDependentNormalization`.
+fn layer_normalized(name: &str, layer: &str) -> String {
+    let words: &[&str] = match layer {
+        "region" => &["state"],
+        "county" => &["county"],
+        "locality" | "localadmin" => &["city", "town", "township"],
+        _ => return name.to_owned(),
+    };
+    let mut n = name.to_owned();
+    for w in words {
+        n = strip_word(&n, w);
+    }
+    n.trim().to_owned()
+}
+
+/// `.replace(/^<w>\sof(?!\s?the)\s?(.*)$/i, '$1').replace(/^(.*)\s<w>$/i, '$1')`.
+fn strip_word(name: &str, w: &str) -> String {
+    let lower = name.to_lowercase();
+    let mut n = name.to_owned();
+    if lower.len() == name.len() && lower.starts_with(w) {
+        let rest = &name[w.len()..];
+        let mut chars = rest.chars();
+        if chars.next().is_some_and(char::is_whitespace) {
+            let after_ws = chars.as_str();
+            if after_ws.to_lowercase().starts_with("of") {
+                let tail = &after_ws[2..];
+                let skip = tail.chars().next().filter(|c| c.is_whitespace()).map_or(0, char::len_utf8);
+                if !tail[skip..].to_lowercase().starts_with("the") && !tail.to_lowercase().starts_with("the") {
+                    n = tail[skip..].to_owned();
+                }
+            }
+        }
+    }
+    let lower = n.to_lowercase();
+    if lower.len() == n.len() && lower.ends_with(w) && n.len() > w.len() {
+        let head = &n[..n.len() - w.len()];
+        if head.chars().last().is_some_and(char::is_whitespace) {
+            n = head[..head.len() - head.chars().last().map_or(0, char::len_utf8)].to_owned();
+        }
+    }
+    n
+}
+
+fn name_different(a: &Value, b: &Value, lang: Option<&str>) -> bool {
+    let (Some(n1), Some(n2)) = (a["name"].as_object(), b["name"].as_object()) else { return false };
+    let norm = |n: &serde_json::Map<String, Value>, l: &str| -> serde_json::Map<String, Value> {
+        n.iter().map(|(k, v)| (k.clone(), strings(Some(v)).iter().map(|x| layer_normalized(x, l)).collect())).collect()
+    };
+    let (n1, n2) = (norm(n1, layer(a)), norm(n2, layer(b)));
+    for (x, y) in [(&n1, &n2), (&n2, &n1)] {
+        for (_, values) in y.iter() {
+            // `{[lang]: names1.default}` always has the key, even with no value.
+            let same = |other: Option<&Value>| !property_different(Some(other.unwrap_or(&Value::Null)), Some(values), &normalize_string);
+            if same(x.get("default")) || lang.is_some_and(|l| same(x.get(l))) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn address_different(a: &Value, b: &Value) -> bool {
+    let (Some(a1), Some(a2)) = (a["address"].as_object(), b["address"].as_object()) else { return false };
+    if property_different(a1.get("number"), a2.get("number"), &normalize_string)
+        || property_different(a1.get("street"), a2.get("street"), &normalize_string)
+    {
+        return true;
+    }
+    if a1.contains_key("zip") && a2.contains_key("zip") {
+        let first_word = |s: &str| normalize_string(s).split(' ').next().unwrap_or("").to_owned();
+        let usa = country_a(a) == "USA" && country_a(b) == "USA";
+        return property_different(a1.get("zip"), a2.get("zip"), if usa { &first_word } else { &normalize_string });
+    }
+    false
+}
+
+/// `isDifferent`.
+pub fn is_different(a: &Value, b: &Value, lang: Option<&str>) -> bool {
+    layer_different(a, b) || parent_different(a, b) || name_different(a, b, lang) || address_different(a, b)
+}
+
+/// `isPreferred(existing, candidate)`: true when the candidate replaces the existing Place.
+fn is_preferred(existing: &Value, candidate: &Value) -> bool {
+    let zip = |p: &Value| p["address"].get("zip").is_some();
+    match (zip(existing), zip(candidate)) {
+        (false, true) => return true,
+        (true, false) => return false,
+        _ => {}
+    }
+    let (se, sc) = (source(existing), source(candidate));
+    if !CANONICAL_SOURCES.contains(&sc) && CANONICAL_SOURCES.contains(&se) {
+        return true;
+    }
+    let (le, lc) = (layer(existing), layer(candidate));
+    if le != lc {
+        for l in LAYER_PREFERENCES {
+            if le == l {
+                return false;
+            }
+            if lc == l {
+                return true;
+            }
+        }
+    }
+    if se != sc {
+        return match se {
+            "geonames" => sc == "whosonfirst" || sc == "openstreetmap",
+            "openstreetmap" => sc == "openaddresses",
+            "whosonfirst" => sc == "openstreetmap",
+            _ => false,
+        };
+    }
+    false
+}
+
+/// `dedupeResults`: the indices of the Places to keep, in the Pelias order, at most `size`.
+pub fn dedupe(places: &[Value], lang: Option<&str>, size: usize) -> Vec<usize> {
+    let (mut superior, mut inferior): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    let add = |set: &mut Vec<usize>, i: usize| {
+        if !set.contains(&i) {
+            set.push(i);
+        }
+    };
+    for i in 0..places.len() {
+        for j in i + 1..places.len() {
+            if is_different(&places[i], &places[j], lang) {
+                continue;
+            }
+            let preference = is_preferred(&places[i], &places[j]);
+            add(&mut superior, if preference { j } else { i });
+            add(&mut inferior, if preference { i } else { j });
+        }
+        add(&mut superior, i);
+    }
+    superior.into_iter().filter(|i| !inferior.contains(i)).take(size).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn oa_and_osm_addresses_merge() {
+        let osm = json!({"gid": "openstreetmap:address:node/1", "name": {"default": ["Grote Markt 26"]},
+            "address": {"number": ["26"], "street": ["Grote Markt"]}, "parent": {"locality": [{"id": "1"}]}});
+        let oa = json!({"gid": "openaddresses:address:be/x:1", "name": {"default": ["Grote Markt 26"]},
+            "address": {"number": ["26"], "street": ["Grote-Markt"], "zip": ["1000"]}, "parent": {"locality": [{"id": "1"}]}});
+        let other = json!({"gid": "openaddresses:address:be/x:2", "name": {"default": ["Grote Markt 27"]},
+            "address": {"number": ["27"], "street": ["Grote Markt"]}, "parent": {"locality": [{"id": "1"}]}});
+        // The OA Place has a zip: it replaces the OSM Place.
+        assert_eq!(dedupe(&[osm, oa, other], Some("eng"), 10), [1, 2]);
+        assert_eq!(normalize_string("Église  St-Gilles."), "eglise st gilles ");
+        assert_eq!(strip_word("City of London", "city"), "London");
+        assert_eq!(strip_word("City of the Dead", "city"), "City of the Dead");
+        assert_eq!(strip_word("Kansas City", "city"), "Kansas");
+    }
+}

@@ -14,9 +14,14 @@ pub fn lookup(searcher: &Searcher, schema: &Schema, gid: &str) -> tantivy::Resul
     let Some((_, address)) = searcher.search(&q, &TopDocs::with_limit(1).order_by_score())?.into_iter().next() else {
         return Ok(None);
     };
+    stored(searcher, schema, address).map(Some)
+}
+
+/// The stored Place of one document.
+pub fn stored(searcher: &Searcher, schema: &Schema, address: tantivy::DocAddress) -> tantivy::Result<Value> {
     let doc: TantivyDocument = searcher.doc(address)?;
-    let bytes = doc.get_first(field("doc")).and_then(|v| v.as_bytes()).expect("stored doc");
-    Ok(Some(serde_json::from_slice(bytes).expect("stored JSON")))
+    let bytes = doc.get_first(schema.get_field("doc").expect("field of the schema")).and_then(|v| v.as_bytes()).expect("stored doc");
+    Ok(serde_json::from_slice(bytes).expect("stored JSON"))
 }
 
 /// The countries where the label puts the house number after the street (`localNamingConventions.js`).

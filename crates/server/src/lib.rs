@@ -15,6 +15,7 @@ use index::tantivy::{Index, IndexReader};
 use serde_json::{Map, Value, json};
 use targets::TypeMapping;
 
+pub mod dedupe;
 pub mod sanitize;
 pub mod targets;
 
@@ -42,6 +43,7 @@ impl Data {
 pub fn router(data: Data) -> Router {
     Router::new()
         .route("/v1/place", get(place))
+        .route("/v1/reverse", get(reverse))
         .route("/health/live", get(|| async { "ok" }))
         .with_state(Arc::new(data))
 }
@@ -116,6 +118,11 @@ async fn place(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Quer
     }
     query.insert("private".into(), json!(false));
     query.insert("lang".into(), sanitize::lang_json(&lang));
+    envelope(&headers, query, warnings, errors, features)
+}
+
+/// `geocodeJSON` and `sendJSON`: the response around the Features.
+fn envelope(headers: &HeaderMap, query: Map<String, Value>, warnings: Vec<String>, errors: Vec<String>, features: Vec<Value>) -> (StatusCode, Json<Value>) {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
     let mut geocoding = json!({ "version": "0.2", "attribution": format!("http://{host}/attribution"), "query": query });
     if !warnings.is_empty() {
@@ -123,17 +130,90 @@ async fn place(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Quer
     }
     if !errors.is_empty() {
         // `_.uniq` keeps every error: they are `Error` objects, unique by reference.
-        geocoding["errors"] = json!(errors);
+        geocoding["errors"] = json!(&errors);
     }
     geocoding["engine"] = json!({ "name": "Pelias", "author": "Mapzen", "version": "1.0" });
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     geocoding["timestamp"] = json!(now);
-    let status = if geocoding.get("errors").is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+    let status = if !errors.is_empty() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
     let mut body = json!({ "geocoding": geocoding, "type": "FeatureCollection", "features": features });
     if let Some(b) = extent(&features) {
         body["bbox"] = b;
     }
     (status, Json(body))
+}
+
+/// The `/v1/reverse` chain of `routes/v1.js`, without the coarse reverse.
+async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
+    let s = sanitize::reverse(&q, header, &data.types, &[]);
+    let mut features = Vec::new();
+    if s.errors.is_empty() {
+        let f = |k: &str| s.clean.get(k).and_then(Value::as_f64);
+        let (lat, lon) = (f("point.lat").unwrap_or(0.0), f("point.lon").unwrap_or(0.0));
+        let strings = |k: &str| s.clean.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>());
+        const NON_COARSE: [&str; 3] = ["address", "street", "venue"];
+        // `query/reverse.js`: the asked layers that are not coarse, else `venue`, `address` and `street`.
+        let layers = match strings("layers") {
+            Some(l) if !l.is_empty() => l.into_iter().filter(|l| NON_COARSE.contains(&l.as_str())).collect(),
+            _ => vec!["venue".into(), "address".into(), "street".into()],
+        };
+        let sources = strings("sources").unwrap_or_default();
+        let size = s.clean.get("size").and_then(Value::as_u64).unwrap_or(10) as usize;
+        let query_size = s.clean.get("querySize").and_then(Value::as_u64).unwrap_or(20) as usize;
+        // shortcut: no coarse reverse (`controllers.coarse_reverse`) and no `boundary.country`, `boundary.gid` filters; port them next.
+        let mut hits = Vec::new();
+        if !layers.is_empty() {
+            for (reader, schema) in &data.partitions {
+                let searcher = reader.searcher();
+                let radius = f("boundary.circle.radius").unwrap_or(1.0);
+                for (d, a) in index::reverse::nearby(&searcher, schema, lat, lon, radius, &layers, &sources, query_size).unwrap_or_default() {
+                    if let Ok(p) = index::place::stored(&searcher, schema, a) {
+                        hits.push((d, p));
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hits.truncate(query_size);
+        let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
+        let lang = index::place::Lang {
+            name: s.clean["lang"]["name"].as_str().unwrap_or("").into(),
+            iso6391: s.clean["lang"]["iso6391"].as_str().unwrap_or("").into(),
+            iso6393: s.clean["lang"]["iso6393"].as_str().unwrap_or("").into(),
+            via: s.clean["lang"]["via"].as_str().unwrap_or("").into(),
+        };
+        for i in dedupe::dedupe(&places, Some(&lang.iso6393), size) {
+            let mut p = places[i].clone();
+            let distance = geolib_distance(lat, lon, p["center"][1].as_f64().unwrap_or(0.0), p["center"][0].as_f64().unwrap_or(0.0)) / 1000.0;
+            index::place::change_language(&mut p, &data.translations, &lang);
+            let mut feature = index::place::feature(&p);
+            feature["properties"]["distance"] = index::place::js_numbers(&json!(distance));
+            feature["properties"]["confidence"] = index::place::js_numbers(&json!(confidence(distance)));
+            features.push(feature);
+        }
+    }
+    envelope(&headers, s.clean, s.warnings, s.errors, features)
+}
+
+/// `geolib` 3.3.14 `getDistance`, in meters, rounded to 1 m.
+fn geolib_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (a, b) = (lat1.to_radians(), lat2.to_radians());
+    let cos = b.sin() * a.sin() + b.cos() * a.cos() * (lon1 - lon2).to_radians().cos();
+    (cos.clamp(-1.0, 1.0).acos() * 6_378_137.0).round()
+}
+
+/// `middleware/confidenceScoreReverse.js`, from the distance in km.
+fn confidence(km: f64) -> f64 {
+    match km * 1000.0 {
+        m if !m.is_finite() || m < 0.0 => 0.0,
+        m if m < 1.0 => 1.0,
+        m if m < 10.0 => 0.9,
+        m if m < 100.0 => 0.8,
+        m if m < 250.0 => 0.7,
+        m if m < 1000.0 => 0.6,
+        _ => 0.5,
+    }
 }
 
 /// The bbox of all the Features: their bbox, or their point (`geojsonify.js` `computeBBox`).

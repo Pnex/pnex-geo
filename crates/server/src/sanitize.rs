@@ -1,4 +1,4 @@
-//! The Pelias sanitizers of `/v1/search` (`pelias/api` `sanitizer/search.js`, MIT).
+//! The Pelias sanitizers of `/v1/search` and `/v1/reverse` (`pelias/api` `sanitizer/search.js` and `reverse.js`, MIT).
 //! Not ported yet: `geonames_warnings` (it needs `parsed_text`).
 
 use serde_json::{Map, Value, json};
@@ -38,29 +38,7 @@ const EXPECTED: [&str; 19] = [
 /// `sanitizer/search.js` on the query parameters, in their order. `defaults` is `api.defaultParameters`.
 pub fn search(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
     let mut s = Sanitized::default();
-    // `qs` keeps the first position of a key; a repeated key is an array.
-    let mut raw: Vec<(String, Vec<String>)> = Vec::new();
-    for (k, v) in query {
-        match raw.iter_mut().find(|(key, _)| key == k) {
-            Some((_, vs)) => vs.push(v.clone()),
-            None => raw.push((k.clone(), vec![v.clone()])),
-        }
-    }
-    for group in GROUPS {
-        if group.iter().all(|p| !raw.iter().any(|(k, _)| k == p)) && group.iter().all(|p| defaults.iter().any(|(k, _)| k == p)) {
-            for p in group {
-                let v = defaults.iter().find(|(k, _)| k == p).map(|(_, v)| v.to_string()).unwrap_or_default();
-                raw.push((p.to_string(), vec![v]));
-            }
-        }
-    }
-    raw.retain(|(k, vs)| {
-        if vs.len() > 1 {
-            s.errors.push(format!("'{k}' parameter can only have one value"));
-        }
-        vs.len() == 1
-    });
-    let raw = Raw(raw);
+    let raw = collect(query, &GROUPS, defaults, &mut s);
     let get = |k: &str| raw.get(k);
 
     text(get("text"), &mut s);
@@ -92,6 +70,113 @@ pub fn search(query: &[(String, String)], accept_language: Option<&str>, tm: &Ty
         s.clean.remove(key);
     }
     s
+}
+
+/// `_default_parameters` and `_single_scalar_parameters`: one value per key, in the order of the query.
+fn collect(query: &[(String, String)], groups: &[&[&str]], defaults: &[(&str, &str)], s: &mut Sanitized) -> Raw {
+    // `qs` keeps the first position of a key; a repeated key is an array.
+    let mut raw: Vec<(String, Vec<String>)> = Vec::new();
+    for (k, v) in query {
+        match raw.iter_mut().find(|(key, _)| key == k) {
+            Some((_, vs)) => vs.push(v.clone()),
+            None => raw.push((k.clone(), vec![v.clone()])),
+        }
+    }
+    for &group in groups {
+        if group.iter().all(|p| !raw.iter().any(|(k, _)| k == p)) && group.iter().all(|p| defaults.iter().any(|(k, _)| k == p)) {
+            for p in group {
+                let v = defaults.iter().find(|(k, _)| k == p).map(|(_, v)| v.to_string()).unwrap_or_default();
+                raw.push((p.to_string(), vec![v]));
+            }
+        }
+    }
+    raw.retain(|(k, vs)| {
+        if vs.len() > 1 {
+            s.errors.push(format!("'{k}' parameter can only have one value"));
+        }
+        vs.len() == 1
+    });
+    Raw(raw)
+}
+
+/// The parameter groups of `reverse.js` that `api.defaultParameters` can fill.
+const REVERSE_GROUPS: [&[&str]; 7] =
+    [&["size"], &["sources"], &["layers"], &["point.lon", "point.lat"], &["boundary.circle.radius"], &["boundary.country"], &["categories"]];
+
+/// The `expected()` names of the reverse sanitizers.
+const REVERSE_EXPECTED: [&str; 13] = [
+    "debug", "layers", "sources", "size", "private", "point.lat", "point.lon", "boundary.circle.lon", "boundary.circle.lat",
+    "boundary.circle.radius", "boundary.country", "lang", "boundary.gid",
+];
+
+/// `sanitizer/reverse.js`, then `requestLanguage` and `sizeCalculator(2)`.
+pub fn reverse(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
+    let mut s = Sanitized::default();
+    let mut raw = collect(query, &REVERSE_GROUPS, defaults, &mut s);
+    targets("layers", raw.get("layers"), &tm.layer_mapping, &mut s);
+    targets("sources", raw.get("sources"), &tm.source_mapping, &mut s);
+    sources_and_layers(tm, &mut s);
+    geonames_deprecation(&mut s);
+    size(raw.get("size"), &mut s);
+    s.clean.insert("private".into(), json!(raw.get("private").is_some_and(|v| v == "true" || v == "1")));
+    if let Err(e) = geo_reverse(&mut raw, &mut s) {
+        s.errors.push(e);
+    }
+    boundary_country(raw.get("boundary.country"), &mut s);
+    boundary_gid(raw.get("boundary.gid"), &mut s);
+    for (k, _) in &raw.0 {
+        if !REVERSE_EXPECTED.contains(&k.as_str()) {
+            s.warnings.push(format!("Invalid Parameter: {k}"));
+        }
+    }
+    let lang = request_language(raw.get("lang"), accept_language, &mut s.warnings);
+    s.clean.insert("lang".into(), lang_json(&lang));
+    if let Some(n) = s.clean.get("size").and_then(Value::as_i64) {
+        s.clean.insert("querySize".into(), json!(2.max(n * 2)));
+    }
+    for key in ["positive_layers", "negative_layers", "positive_sources", "negative_sources"] {
+        s.clean.remove(key);
+    }
+    s
+}
+
+/// `sanitizer/_geonames_deprecation.js`.
+fn geonames_deprecation(s: &mut Sanitized) {
+    const MESSAGE: &str = "coarse /reverse does not support geonames. See https://github.com/pelias/pelias/issues/675 for more info";
+    let layers = list(s, "layers").unwrap_or_default();
+    if layers.is_empty() || layers.iter().any(|l| matches!(l.as_str(), "address" | "street" | "venue")) {
+        return;
+    }
+    let sources = list(s, "sources").unwrap_or_default();
+    if sources == ["geonames"] || sources == ["gn"] {
+        s.errors.push(MESSAGE.into());
+    } else if sources.iter().any(|x| x == "geonames" || x == "gn") {
+        let kept: Vec<String> = sources.into_iter().filter(|x| x != "geonames" && x != "gn").collect();
+        s.clean.insert("sources".into(), json!(kept));
+        s.warnings.push(MESSAGE.into());
+    }
+}
+
+/// `sanitizer/_geo_reverse.js`.
+fn geo_reverse(raw: &mut Raw, s: &mut Sanitized) -> Result<(), String> {
+    if raw.get("boundary.circle.lat").is_some() || raw.get("boundary.circle.lon").is_some() {
+        s.warnings.push("boundary.circle.lat/boundary.circle.lon are currently unsupported".into());
+    }
+    point(raw, "point", &mut s.clean, true)?;
+    for d in ["lat", "lon"] {
+        let v = s.clean[&format!("point.{d}")].as_f64().unwrap_or(f64::NAN);
+        raw.set(&format!("boundary.circle.{d}"), js(v));
+    }
+    if raw.get("boundary.circle.radius").is_some() {
+        coord(raw, "boundary.circle.radius", &mut s.clean)?;
+        point(raw, "boundary.circle", &mut s.clean, true)?;
+    } else {
+        point(raw, "boundary.circle", &mut s.clean, false)?;
+    }
+    if let Some(r) = s.clean.get("boundary.circle.radius").and_then(Value::as_f64) {
+        s.clean.insert("boundary.circle.radius".into(), index::place::js_numbers(&json!(r.clamp(0.00001, 5.0))));
+    }
+    Ok(())
 }
 
 /// `helper/unicode.js` `normalize`.
@@ -276,6 +361,12 @@ fn sources_and_layers(tm: &TypeMapping, s: &mut Sanitized) {
 struct Raw(Vec<(String, Vec<String>)>);
 
 impl Raw {
+    fn set(&mut self, k: &str, v: String) {
+        match self.0.iter_mut().find(|(key, _)| key == k) {
+            Some((_, vs)) => *vs = vec![v],
+            None => self.0.push((k.to_owned(), vec![v])),
+        }
+    }
     fn get(&self, k: &str) -> Option<&str> {
         self.0.iter().find(|(key, _)| key == k).map(|(_, v)| v[0].as_str())
     }
