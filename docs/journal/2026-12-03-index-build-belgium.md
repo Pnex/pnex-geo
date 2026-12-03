@@ -21,8 +21,9 @@ This record gives the time and the size of the first full Index of Belgium, and 
 | Step | Time | Peak memory | CPU |
 |---|---|---|---|
 | `index_places`, two Partitions at the same time | 180 s | 3.4 GiB | 578 % |
+| `index_places`, two Partitions at the same time, with the `cell` field (D7) | 209 s | 3.8 GiB | 526 % |
 
-The Index does not contain the `cell` field yet (D7).
+With the `cell` field, the Index takes 3.7 GiB.
 
 ## Parity
 

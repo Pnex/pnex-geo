@@ -5,11 +5,12 @@ use std::path::Path;
 
 use analysis::Analyzer;
 use model::Place;
-use tantivy::schema::{FAST, Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions};
+use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{Index, IndexWriter, TantivyDocument};
 
 pub mod place;
+pub mod reverse;
 
 pub use tantivy;
 
@@ -102,7 +103,8 @@ pub fn schema(langs: &[&str]) -> Schema {
         b.add_text_field(f, STRING | FAST);
     }
     b.add_bytes_field("doc", STORED);
-    // shortcut: no `cell` field yet (D7), add it with the S2 Cells when reverse is ported.
+    // D7: the S2 Cells of the center, one per level of `reverse::LEVELS`.
+    b.add_u64_field("cell", INDEXED);
     b.build()
 }
 
@@ -148,6 +150,9 @@ pub fn document(schema: &Schema, place: &Place) -> TantivyDocument {
     d.add_text(f("source"), &place.gid.source);
     for c in &place.category {
         d.add_text(f("category"), c);
+    }
+    for c in reverse::cells(place.center.y(), place.center.x()) {
+        d.add_u64(f("cell"), c);
     }
     d.add_bytes(f("doc"), &stored(place));
     d

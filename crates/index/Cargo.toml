@@ -8,6 +8,7 @@ license.workspace = true
 analysis = { path = "../analysis" }
 isocountry = "0.3"
 model = { path = "../model" }
+s2 = "0.0.12"
 serde_json.workspace = true
 tantivy = "0.27"
 unicode-normalization = "0.1"

@@ -1,0 +1,127 @@
+//! The reverse query of `query/reverse.js` (`pelias/api`, MIT) on the `cell` field (D7): the Places in a
+//! circle, sorted by distance.
+
+use s2::cap::Cap;
+use s2::cellid::CellID;
+use s2::latlng::LatLng;
+use s2::region::RegionCoverer;
+use s2::s1::{Angle, Rad};
+use tantivy::query::{BooleanQuery, EnableScoring, Occur, Query, TermQuery, TermSetQuery};
+use tantivy::schema::{IndexRecordOption, Schema};
+use tantivy::{DocAddress, Searcher, Term};
+
+/// The S2 levels of the `cell` field: about 10 km, 2.5 km, 600 m and 150 m.
+pub const LEVELS: [u64; 4] = [10, 12, 14, 16];
+
+/// Lucene `EARTH_MEAN_RADIUS`, in meters.
+const EARTH_MEAN_RADIUS: f64 = 6_371_008.771_4;
+
+/// The `cell` terms of one point.
+pub fn cells(lat: f64, lon: f64) -> [u64; 4] {
+    let leaf = CellID::from(LatLng::from_degrees(lat, lon));
+    LEVELS.map(|l| leaf.parent(l).0)
+}
+
+/// Lucene `GeoEncodingUtils`: Elasticsearch compares the doc values, which keep 32 bits per coordinate.
+fn quantize(v: f64, range: f64) -> f64 {
+    let step = range / (1u64 << 32) as f64;
+    (v / step).floor() * step
+}
+
+/// Lucene `SloppyMath.haversinMeters`, as the `geo_distance` query uses it.
+fn haversin(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let h = ((lat2 - lat1).to_radians() / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * ((lon2 - lon1).to_radians() / 2.0).sin().powi(2);
+    2.0 * EARTH_MEAN_RADIUS * h.sqrt().asin()
+}
+
+/// Elasticsearch `GeoUtils.planeDistance`, as the `plane` distance sort uses it.
+fn plane(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let x = (lon2 - lon1).to_radians() * ((lat2 + lat1) / 2.0).to_radians().cos();
+    let y = (lat2 - lat1).to_radians();
+    (x * x + y * y).sqrt() * EARTH_MEAN_RADIUS
+}
+
+/// One hit of `nearby`: the `plane` distance in meters, and the document.
+pub type Hit = (f64, DocAddress);
+
+/// The Places of one Partition at `radius_km` or less from the point, with one of `layers` and one of `sources`
+/// (no filter when empty), nearest first, at most `size`.
+#[allow(clippy::too_many_arguments)]
+pub fn nearby(
+    searcher: &Searcher,
+    schema: &Schema,
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+    layers: &[String],
+    sources: &[String],
+    size: usize,
+) -> tantivy::Result<Vec<Hit>> {
+    // A smaller circle first: when it holds `size` Places, they are the nearest ones, and a dense area reads fewer
+    // documents.
+    for r in [radius_km / 16.0, radius_km / 4.0] {
+        let mut hits = within(searcher, schema, lat, lon, r, layers, sources)?;
+        // The filter uses `haversin` and the sort uses `plane`: keep a margin of 0.1 % for the difference.
+        if hits.iter().filter(|h| h.0 <= r * 1000.0 * 0.999).count() >= size {
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            hits.truncate(size);
+            return Ok(hits);
+        }
+    }
+    let mut hits = within(searcher, schema, lat, lon, radius_km, layers, sources)?;
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    hits.truncate(size);
+    Ok(hits)
+}
+
+/// All the Places of one Partition in the circle, in no order.
+fn within(searcher: &Searcher, schema: &Schema, lat: f64, lon: f64, radius_km: f64, layers: &[String], sources: &[String]) -> tantivy::Result<Vec<Hit>> {
+    let field = |n: &str| schema.get_field(n).expect("field of the schema");
+    let cap = Cap::from_center_angle(&LatLng::from_degrees(lat, lon).into(), &Angle::from(Rad(radius_km * 1000.0 / EARTH_MEAN_RADIUS)));
+    let coverer = RegionCoverer { min_level: 10, max_level: 16, level_mod: 2, max_cells: 32 };
+    // The covering cells are at the levels of `LEVELS`: a term query finds the Places in them.
+    let terms = coverer.covering(&cap).0.into_iter().map(|c| Term::from_field_u64(field("cell"), c.0));
+    let mut must: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, Box::new(TermSetQuery::new(terms)))];
+    for (name, values) in [("layer", layers), ("source", sources)] {
+        if !values.is_empty() {
+            let any = values
+                .iter()
+                .map(|v| -> (Occur, Box<dyn Query>) {
+                    (Occur::Should, Box::new(TermQuery::new(Term::from_field_text(field(name), v), IndexRecordOption::Basic)))
+                })
+                .collect();
+            must.push((Occur::Must, Box::new(BooleanQuery::new(any))));
+        }
+    }
+    let weight = BooleanQuery::new(must).weight(EnableScoring::disabled_from_searcher(searcher))?;
+    let mut hits = Vec::new();
+    for (segment, reader) in searcher.segment_readers().iter().enumerate() {
+        let fast = reader.fast_fields();
+        let (lats, lons) = (fast.f64("lat")?, fast.f64("lon")?);
+        weight.for_each_no_score(reader, &mut |ids| {
+            for &id in ids {
+                let (Some(plat), Some(plon)) = (lats.first(id), lons.first(id)) else { continue };
+                let (plat, plon) = (quantize(plat, 180.0), quantize(plon, 360.0));
+                if haversin(lat, lon, plat, plon) <= radius_km * 1000.0 {
+                    hits.push((plane(lat, lon, plat, plon), DocAddress::new(segment as u32, id)));
+                }
+            }
+        })?;
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_nest_and_distances() {
+        let c = cells(50.8466, 4.3528);
+        assert!(c.windows(2).all(|w| CellID(w[1]).parent(CellID(w[0]).level()).0 == w[0]));
+        // Two points in Brussels, about 270 m apart.
+        let (h, p) = (haversin(50.8466, 4.3528, 50.8450, 4.3500), plane(50.8466, 4.3528, 50.8450, 4.3500));
+        assert!((h - 268.0).abs() < 5.0 && (h - p).abs() < 0.01, "{h} {p}");
+    }
+}
