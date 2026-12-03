@@ -8,6 +8,8 @@ license.workspace = true
 axum = "0.8"
 index = { path = "../index" }
 serde_json.workspace = true
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
 
 [dev-dependencies]
 ingest = { path = "../ingest" }
