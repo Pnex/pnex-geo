@@ -155,6 +155,8 @@ fn admin_area(feature: &Map<String, Value>) -> Option<AdminArea> {
         },
         placetype,
         polygons,
+        centroid: (p.get("geom:latitude").and_then(Value::as_f64), p.get("geom:longitude").and_then(Value::as_f64)),
+        bbox: str_of(p, "geom:bbox").map(str::to_owned),
     })
 }
 

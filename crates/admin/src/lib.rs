@@ -36,6 +36,10 @@ pub struct AdminArea {
     /// The WOF ids of the first `wof:hierarchy`, or the id of the area itself.
     pub hierarchy: Vec<i64>,
     pub polygons: Vec<Polygon>,
+    /// `geom:latitude` and `geom:longitude`, as the PIP service gives them in `centroid`.
+    pub centroid: (Option<f64>, Option<f64>),
+    /// `geom:bbox`: "min lon,min lat,max lon,max lat".
+    pub bbox: Option<String>,
 }
 
 pub struct AdminIndex {
@@ -230,7 +234,7 @@ mod tests {
     }
 
     fn area(id: i64, placetype: &str, hierarchy: Vec<i64>, polygons: Vec<Polygon>) -> AdminArea {
-        AdminArea { id, name: format!("n{id}"), placetype: placetype.into(), abbr: None, hierarchy, polygons }
+        AdminArea { id, name: format!("n{id}"), placetype: placetype.into(), abbr: None, hierarchy, polygons, centroid: (None, None), bbox: None }
     }
 
     fn index() -> AdminIndex {

@@ -24,10 +24,12 @@ pub struct Data {
     pub partitions: Vec<(IndexReader, Schema)>,
     pub translations: Translations,
     pub types: TypeMapping,
+    /// The Admin areas of the coarse reverse (`pelias/pip-service`).
+    pub admin: admin::AdminIndex,
 }
 
 impl Data {
-    pub fn open(dirs: &[impl AsRef<std::path::Path>], translations: Translations) -> index::tantivy::Result<Data> {
+    pub fn open(dirs: &[impl AsRef<std::path::Path>], translations: Translations, admin: admin::AdminIndex) -> index::tantivy::Result<Data> {
         let mut partitions = Vec::new();
         for dir in dirs {
             let i = Index::open_in_dir(dir)?;
@@ -36,7 +38,7 @@ impl Data {
         }
         let searchers: Vec<_> = partitions.iter().map(|(r, s): &(IndexReader, Schema)| (r.searcher(), s.clone())).collect();
         let types = TypeMapping::discover(&searchers)?;
-        Ok(Data { partitions, translations, types })
+        Ok(Data { partitions, translations, types, admin })
     }
 }
 
@@ -147,6 +149,7 @@ fn envelope(headers: &HeaderMap, query: Map<String, Value>, warnings: Vec<String
 async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let s = sanitize::reverse(&q, header, &data.types, &[]);
+    let mut warnings = s.warnings.clone();
     let mut features = Vec::new();
     if s.errors.is_empty() {
         let f = |k: &str| s.clean.get(k).and_then(Value::as_f64);
@@ -176,7 +179,16 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         hits.truncate(query_size);
-        let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
+        let mut places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
+        // `coarseReverseShouldExecute`: no Place, and not only non-coarse layers.
+        let asked = strings("layers").unwrap_or_default();
+        let only_non_coarse = !asked.is_empty() && asked.iter().all(|l| NON_COARSE.contains(&l.as_str()));
+        if places.is_empty() && !only_non_coarse {
+            if s.clean.contains_key("boundary.circle.radius") {
+                warnings.push("boundary.circle.radius is not applicable for coarse reverse".into());
+            }
+            places.extend(coarse_reverse(&data.admin, lat, lon, &asked));
+        }
         let lang = index::place::Lang {
             name: s.clean["lang"]["name"].as_str().unwrap_or("").into(),
             iso6391: s.clean["lang"]["iso6391"].as_str().unwrap_or("").into(),
@@ -193,7 +205,44 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
             features.push(feature);
         }
     }
-    envelope(&headers, s.clean, s.warnings, s.errors, features)
+    envelope(&headers, s.clean, warnings, s.errors, features)
+}
+
+/// `controller/coarse_reverse.js` with the lookup of `pelias/pip-service`: one WOF Place for the most granular
+/// asked layer that contains the point.
+fn coarse_reverse(admin: &admin::AdminIndex, lat: f64, lon: f64, asked: &[String]) -> Option<Value> {
+    const GRANULARITIES: [&str; 14] = [
+        "neighbourhood", "borough", "locality", "localadmin", "county", "macrocounty", "region", "macroregion", "dependency",
+        "country", "empire", "continent", "ocean", "marinearea",
+    ];
+    let coarse: Vec<&str> = asked.iter().map(String::as_str).filter(|l| !matches!(*l, "venue" | "address" | "street")).collect();
+    let effective: Vec<&str> = if coarse.is_empty() { GRANULARITIES.to_vec() } else { coarse };
+    // The PIP service searches the asked layers, or all its layers when the request has none.
+    let search: Vec<&str> = if asked.is_empty() { admin::LAYERS.to_vec() } else { asked.iter().map(String::as_str).collect() };
+    // `_.dropWhile`: the first asked granularity and the coarser ones.
+    let start = GRANULARITIES.iter().position(|g| effective.contains(g))?;
+    let applicable = &GRANULARITIES[start..];
+    let mut results: Vec<&admin::AdminArea> = Vec::new();
+    for area in admin.lookup(lon, lat, &search) {
+        // `localPipResolver`: the first area per placetype is `results[layer][0]`.
+        if applicable.contains(&area.placetype.as_str()) && !results.iter().any(|r| r.placetype == area.placetype) {
+            results.push(area);
+        }
+    }
+    if !results.iter().any(|r| effective.contains(&r.placetype.as_str())) {
+        return None;
+    }
+    let most = GRANULARITIES.iter().find_map(|g| results.iter().find(|r| r.placetype == *g))?;
+    let parent: Map<String, Value> =
+        results.iter().map(|r| (r.placetype.clone(), json!([{ "id": r.id.to_string(), "name": r.name, "abbr": r.abbr }]))).collect();
+    let bbox = most.bbox.as_ref().map(|b| b.split(',').map(sanitize::parse_float).collect::<Vec<_>>());
+    Some(json!({
+        "gid": format!("whosonfirst:{}:{}", most.placetype, most.id),
+        "name": { "default": [most.name] },
+        "center": [most.centroid.1, most.centroid.0],
+        "bbox": bbox,
+        "parent": parent,
+    }))
 }
 
 /// `geolib` 3.3.14 `getDistance`, in meters, rounded to 1 m.
