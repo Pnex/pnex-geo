@@ -105,6 +105,19 @@ pub fn decode(bytes: &[u8]) -> Value {
 }
 
 pub const DOCS: &str = "docs.bin";
+const TMP: &str = "docs.bin.tmp";
+
+/// Copies `docs.bin.tmp` into the Index directory as `docs.bin`, with the tantivy footer that `open_read` checks.
+/// Call it after the last merge.
+/// shortcut: tantivy manages the file, so a later IndexWriter can delete it in its garbage collection; give it its own directory if `e4` stays.
+pub fn install(index: &tantivy::Index, dir: &Path) -> std::io::Result<()> {
+    use tantivy::Directory as _;
+    use tantivy::directory::TerminatingWrite as _;
+    let mut w = index.directory().open_write(Path::new(DOCS)).map_err(std::io::Error::other)?;
+    std::io::copy(&mut std::fs::File::open(dir.join(TMP))?, &mut w)?;
+    w.terminate()?;
+    std::fs::remove_file(dir.join(TMP))
+}
 const BLOCK: usize = 16 * 1024;
 const REF_BITS: u32 = 24;
 
@@ -122,7 +135,7 @@ pub struct DocsWriter {
 
 impl DocsWriter {
     pub fn create(dir: &Path) -> std::io::Result<DocsWriter> {
-        let out = std::io::BufWriter::new(std::fs::File::create(dir.join(DOCS))?);
+        let out = std::io::BufWriter::new(std::fs::File::create(dir.join(TMP))?);
         Ok(DocsWriter { out, pos: 0, raw: Vec::new(), in_block: 0, offsets: Vec::new() })
     }
 

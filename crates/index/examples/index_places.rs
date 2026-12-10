@@ -51,10 +51,11 @@ fn main() {
                     panic!("{e}");
                 }
                 writer.commit().unwrap();
+                index::merge(&index, writer).unwrap();
                 if let Some((_, w)) = docs {
                     w.finish().unwrap();
+                    index::exp::install(&index, &dir).unwrap();
                 }
-                index::merge(&index, writer).unwrap();
                 let size: u64 = std::fs::read_dir(&dir)
                     .unwrap()
                     .map(|e| e.unwrap().metadata().unwrap().len())
