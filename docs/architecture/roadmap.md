@@ -39,7 +39,7 @@ flowchart LR
 | Data model | WOF layers, OSM popularity | `data-model.md` §6 |
 | Ingestion | deduplication rule, Overture as a Source | `ingestion.md` §7 |
 | Distribution | public Bucket, files per region | `distribution.md` §7 |
-| Licensing | legal check, Allowlist approval, code license | `licensing.md` §7 |
+| Licensing | legal check, Allowlist approval | `licensing.md` §7 |
 | Build pipeline | Stage measures on France, WOF source, Build machine | `build.md` §7 |
 | Deployment | Dockerfile and manifests with the first code, registry and cluster choice | `deployment.md` §7 |
 | Routing (PNeX Valhalla) | Oracle and prototype on Belgium, `routing` crate | `routing.md` §7 |
@@ -48,7 +48,7 @@ flowchart LR
 ## 4. Open choices for the user
 
 - S3 provider of the public Bucket.
-- Allowlist entries and code license (`licensing.md` §7).
+- Allowlist entries (`licensing.md` §7).
 - Cloud provider of the Build machine, registry and Kubernetes cluster.
 - WOF source: old SQLite files or git repositories.
 - Overture addresses next to OA, or in place of OA.
