@@ -122,6 +122,10 @@ Status: design. See [`docs/architecture/routing.md`](docs/architecture/routing.m
 
 Start with [`docs/architecture/overview.md`](docs/architecture/overview.md). Then read [`docs/architecture/roadmap.md`](docs/architecture/roadmap.md).
 
+## License
+
+The code of pnex-geo is under the MIT license or the Apache License 2.0, at your choice. See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE). Unless you state otherwise, a contribution that you submit has the same two licenses.
+
 ## Credits
 
 PNeX Pelias ports the logic of the Pelias project (MIT). It is not part of the Pelias project, and Pelias does not endorse it. PNeX Valhalla links the Valhalla library (MIT). It is not part of the Valhalla project, and Valhalla does not endorse it. The licenses of the code that we port or ship are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Each data source keeps its license. See [`docs/journal/2026-12-03-sources-and-licenses.md`](docs/journal/2026-12-03-sources-and-licenses.md).

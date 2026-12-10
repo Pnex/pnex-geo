@@ -55,7 +55,7 @@ The Build never merges two Places of different Partitions into one Place. The De
 |---|---|---|
 | Partition `odbl` | ODbL 1.0 | share-alike, attribution "© OpenStreetMap contributors" |
 | Partition `open` | each source license | attribution per source in the Attribution file |
-| Code of pnex-geo | MIT OR Apache-2.0 (proposed) | notice |
+| Code of pnex-geo | MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`) | notice |
 
 An operator who serves the API must show the OSM credit. The OSM credit is "© OpenStreetMap contributors". The operator must also show the credit of each `open` source. Each `/v1/*` response gives these credits in `geocoding.attribution`, as Pelias does.
 
@@ -124,7 +124,6 @@ allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Un
 
 - Legal check: can CC BY 4.0 data be in a Collective database next to an ODbL Partition? Do the WOF names in the Hierarchy of an OSM Place bring CC BY data into the `odbl` Partition?
 - Legal check: WOF records with an OSM source (`src:geom`) must go to `odbl`. Count these records.
-- The user must choose the code license (MIT OR Apache-2.0 is proposed: same as the Rust ecosystem and Pelias).
 - Legal check: the name "PNeX Pelias". The MIT license of Pelias gives rights on the code, not on the name. The notices of the ported code are in `THIRD-PARTY-NOTICES.md`.
 - libpostal model: the code is MIT, and the model was trained on OSM, OA and other data. Check the license of the model files before we put them in a public Bucket.
 - Parser data: libpostal dictionaries (MIT), WOF name lists (CC-BY), chromium-i18n address data (license not written in `pelias/parser`). Check the chromium-i18n license before we copy it.
