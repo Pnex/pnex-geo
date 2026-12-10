@@ -5,6 +5,7 @@
 //! - `e3z`: docstore zstd. `e3`: `doc` in postcard, docstore zstd.
 //! - `e4`: `doc` out of tantivy, postcard records in zstd blocks (`docs.bin`). `e4r`: same, rkyv records, no compression.
 //! - `e5`: doc ids sorted by `rank` (popularity, then population), descending.
+//! - `e6`: no fieldnorms on the raw fields (`gid`, `parent_*_id`, `layer`, `source`, `category`, `cell`).
 
 use std::collections::BTreeMap;
 use std::io::Write;

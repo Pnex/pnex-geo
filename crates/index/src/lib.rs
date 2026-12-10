@@ -78,10 +78,19 @@ fn text(analyzer: Analyzer) -> TextOptions {
     TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(analyzer.name()).set_index_option(record))
 }
 
+/// A raw field (`STRING`). With `exp` `e6`, no fieldnorms: the score never reads a raw field.
+fn raw() -> TextOptions {
+    if !exp::on("e6") {
+        return STRING;
+    }
+    TextOptions::default()
+        .set_indexing_options(TextFieldIndexing::default().set_tokenizer("raw").set_index_option(IndexRecordOption::Basic).set_fieldnorms(false))
+}
+
 /// The schema of §6.3 for the languages `langs` (`default` first).
 pub fn schema(langs: &[&str]) -> Schema {
     let mut b = Schema::builder();
-    b.add_text_field("gid", STRING);
+    b.add_text_field("gid", raw());
     for lang in langs {
         if !exp::on("e2") {
             b.add_text_field(&format!("name_{lang}"), text(Analyzer::IndexOneEdgeGram));
@@ -97,14 +106,14 @@ pub fn schema(langs: &[&str]) -> Schema {
         if !exp::on("e2") {
             b.add_text_field(&format!("parent_{pt}_ngram"), text(Analyzer::IndexOneEdgeGram));
         }
-        b.add_text_field(&format!("parent_{pt}_id"), STRING);
+        b.add_text_field(&format!("parent_{pt}_id"), raw());
     }
     b.add_f64_field("lat", FAST);
     b.add_f64_field("lon", FAST);
     b.add_u64_field("popularity", FAST);
     b.add_u64_field("population", FAST);
     for f in ["layer", "source", "category"] {
-        b.add_text_field(f, STRING | FAST);
+        b.add_text_field(f, raw() | FAST);
     }
     if exp::on("e4") || exp::on("e4r") {
         b.add_u64_field("doc_ref", FAST);
@@ -115,7 +124,7 @@ pub fn schema(langs: &[&str]) -> Schema {
         b.add_u64_field("rank", FAST);
     }
     // D7: the S2 Cells of the center, one per level of `reverse::LEVELS`.
-    b.add_u64_field("cell", INDEXED);
+    b.add_u64_field("cell", if exp::on("e6") { tantivy::schema::NumericOptions::default().set_indexed() } else { INDEXED.into() });
     b.build()
 }
 
