@@ -30,11 +30,17 @@ fn main() {
                 std::fs::create_dir_all(&dir).unwrap();
                 let (index, mut writer) = index::create(&dir, langs).unwrap();
                 let schema = index.schema();
+                // `exp` `e4`, `e4r`: the Places go to `docs.bin`, the Index keeps their reference.
+                let mut docs = schema.get_field("doc_ref").ok().map(|f| (f, index::exp::DocsWriter::create(&dir).unwrap()));
                 let mut n = 0u64;
                 let mut err = None;
                 let _ = places::read(&places::file(places, family), family, |p| {
                     if n < limit && err.is_none() {
-                        if let Err(e) = writer.add_document(index::document(&schema, &p)) {
+                        let mut d = index::document(&schema, &p);
+                        if let Some((f, w)) = &mut docs {
+                            d.add_u64(*f, w.push(&index::exp::Bin::new(&p)).unwrap());
+                        }
+                        if let Err(e) = writer.add_document(d) {
                             err = Some(e);
                         }
                         n += 1;
@@ -45,6 +51,9 @@ fn main() {
                     panic!("{e}");
                 }
                 writer.commit().unwrap();
+                if let Some((_, w)) = docs {
+                    w.finish().unwrap();
+                }
                 index::merge(&index, writer).unwrap();
                 let size: u64 = std::fs::read_dir(&dir)
                     .unwrap()

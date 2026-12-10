@@ -7,8 +7,9 @@ use analysis::Analyzer;
 use model::Place;
 use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
-use tantivy::{Index, IndexWriter, TantivyDocument};
+use tantivy::{Index, IndexSettings, IndexSortByField, IndexWriter, Order, TantivyDocument};
 
+pub mod exp;
 pub mod place;
 pub mod reverse;
 
@@ -73,9 +74,8 @@ pub fn register(index: &Index) {
 }
 
 fn text(analyzer: Analyzer) -> TextOptions {
-    TextOptions::default().set_indexing_options(
-        TextFieldIndexing::default().set_tokenizer(analyzer.name()).set_index_option(IndexRecordOption::WithFreqsAndPositions),
-    )
+    let record = if analyzer == Analyzer::IndexOneEdgeGram && exp::on("e1") { IndexRecordOption::Basic } else { IndexRecordOption::WithFreqsAndPositions };
+    TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(analyzer.name()).set_index_option(record))
 }
 
 /// The schema of §6.3 for the languages `langs` (`default` first).
@@ -83,7 +83,9 @@ pub fn schema(langs: &[&str]) -> Schema {
     let mut b = Schema::builder();
     b.add_text_field("gid", STRING);
     for lang in langs {
-        b.add_text_field(&format!("name_{lang}"), text(Analyzer::IndexOneEdgeGram));
+        if !exp::on("e2") {
+            b.add_text_field(&format!("name_{lang}"), text(Analyzer::IndexOneEdgeGram));
+        }
         b.add_text_field(&format!("phrase_{lang}"), text(Analyzer::Phrase));
     }
     b.add_text_field("address_number", text(Analyzer::Housenumber));
@@ -92,7 +94,9 @@ pub fn schema(langs: &[&str]) -> Schema {
     b.add_text_field("address_unit", text(Analyzer::Unit));
     for pt in PLACETYPES {
         b.add_text_field(&format!("parent_{pt}"), text(Analyzer::Admin));
-        b.add_text_field(&format!("parent_{pt}_ngram"), text(Analyzer::IndexOneEdgeGram));
+        if !exp::on("e2") {
+            b.add_text_field(&format!("parent_{pt}_ngram"), text(Analyzer::IndexOneEdgeGram));
+        }
         b.add_text_field(&format!("parent_{pt}_id"), STRING);
     }
     b.add_f64_field("lat", FAST);
@@ -102,7 +106,14 @@ pub fn schema(langs: &[&str]) -> Schema {
     for f in ["layer", "source", "category"] {
         b.add_text_field(f, STRING | FAST);
     }
-    b.add_bytes_field("doc", STORED);
+    if exp::on("e4") || exp::on("e4r") {
+        b.add_u64_field("doc_ref", FAST);
+    } else {
+        b.add_bytes_field("doc", STORED);
+    }
+    if exp::on("e5") {
+        b.add_u64_field("rank", FAST);
+    }
     // D7: the S2 Cells of the center, one per level of `reverse::LEVELS`.
     b.add_u64_field("cell", INDEXED);
     b.build()
@@ -114,9 +125,12 @@ pub fn document(schema: &Schema, place: &Place) -> TantivyDocument {
     let mut d = TantivyDocument::new();
     d.add_text(f("gid"), place.gid.to_string());
     for (lang, names) in &place.name {
-        if let (Ok(name), Ok(phrase)) = (schema.get_field(&format!("name_{lang}")), schema.get_field(&format!("phrase_{lang}"))) {
+        if let Ok(phrase) = schema.get_field(&format!("phrase_{lang}")) {
+            let name = schema.get_field(&format!("name_{lang}")).ok();
             for n in names {
-                d.add_text(name, n);
+                if let Some(name) = name {
+                    d.add_text(name, n);
+                }
                 d.add_text(phrase, n);
             }
         }
@@ -129,16 +143,15 @@ pub fn document(schema: &Schema, place: &Place) -> TantivyDocument {
         }
     }
     for (pt, refs) in &place.parent {
-        let (Ok(name), Ok(ngram), Ok(id)) = (
-            schema.get_field(&format!("parent_{pt}")),
-            schema.get_field(&format!("parent_{pt}_ngram")),
-            schema.get_field(&format!("parent_{pt}_id")),
-        ) else {
+        let (Ok(name), Ok(id)) = (schema.get_field(&format!("parent_{pt}")), schema.get_field(&format!("parent_{pt}_id"))) else {
             continue;
         };
+        let ngram = schema.get_field(&format!("parent_{pt}_ngram")).ok();
         for r in refs {
             d.add_text(name, &r.name);
-            d.add_text(ngram, &r.name);
+            if let Some(ngram) = ngram {
+                d.add_text(ngram, &r.name);
+            }
             d.add_text(id, &r.id);
         }
     }
@@ -154,32 +167,30 @@ pub fn document(schema: &Schema, place: &Place) -> TantivyDocument {
     for c in reverse::cells(place.center.y(), place.center.x()) {
         d.add_u64(f("cell"), c);
     }
-    d.add_bytes(f("doc"), &stored(place));
+    if let Ok(doc) = schema.get_field("doc") {
+        d.add_bytes(doc, &stored(place));
+    }
+    if let Ok(rank) = schema.get_field("rank") {
+        d.add_u64(rank, u64::from(place.popularity) << 32 | u64::from(place.population));
+    }
     d
 }
 
-/// The stored form of a Place: JSON, with the field names of the Places table.
+/// The stored form of a Place: JSON with the field names of the Places table (postcard with `exp` `e3`).
 fn stored(p: &Place) -> Vec<u8> {
-    let bbox = p.bbox.map(|r| [r.min().x, r.min().y, r.max().x, r.max().y]);
-    let v = serde_json::json!({
-        "gid": p.gid.to_string(),
-        "name": p.name,
-        "address": p.address,
-        "center": [p.center.x(), p.center.y()],
-        "bbox": bbox,
-        "parent": p.parent,
-        "category": p.category,
-        "addendum": p.addendum,
-        "popularity": p.popularity,
-        "population": p.population,
-        "license": p.license,
-    });
-    serde_json::to_vec(&v).expect("JSON of a Place")
+    exp::encode(&exp::Bin::new(p))
 }
 
 /// Creates the Index in `dir` and returns its writer. `dir` must be empty.
 pub fn create(dir: &Path, langs: &[&str]) -> tantivy::Result<(Index, IndexWriter)> {
-    let index = Index::create_in_dir(dir, schema(langs))?;
+    let mut settings = IndexSettings::default();
+    if exp::on("e3z") || exp::on("e3") {
+        settings.docstore_compression = tantivy::store::Compressor::Zstd(tantivy::store::ZstdCompressor::default());
+    }
+    if exp::on("e5") {
+        settings.sort_by_field = Some(IndexSortByField { field: "rank".into(), order: Order::Desc });
+    }
+    let index = Index::builder().schema(schema(langs)).settings(settings).create_in_dir(dir)?;
     register(&index);
     // 1 GiB in all, split over the indexing threads of tantivy.
     let writer = index.writer(1 << 30)?;

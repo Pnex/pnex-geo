@@ -46,10 +46,7 @@ fn main() {
         let mut hits: Vec<(f64, String)> = Vec::new();
         for (searcher, schema) in &partitions {
             for (d, a) in index::reverse::nearby(searcher, schema, lat, lon, 1.0, &layers, &[], &[], size).unwrap() {
-                let doc: index::tantivy::TantivyDocument = searcher.doc(a).unwrap();
-                use index::tantivy::schema::Value as _;
-                let bytes = doc.get_first(schema.get_field("doc").unwrap()).unwrap().as_bytes().unwrap().to_vec();
-                hits.push((d, serde_json::from_slice::<Value>(&bytes).unwrap()["gid"].as_str().unwrap().to_owned()));
+                hits.push((d, index::place::stored(searcher, schema, a).unwrap()["gid"].as_str().unwrap().to_owned()));
             }
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));

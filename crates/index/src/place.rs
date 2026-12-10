@@ -19,9 +19,15 @@ pub fn lookup(searcher: &Searcher, schema: &Schema, gid: &str) -> tantivy::Resul
 
 /// The stored Place of one document.
 pub fn stored(searcher: &Searcher, schema: &Schema, address: tantivy::DocAddress) -> tantivy::Result<Value> {
+    if let Ok(column) = searcher.segment_reader(address.segment_ord).fast_fields().u64("doc_ref") {
+        // `exp` `e4`, `e4r`: the Place is in `docs.bin`, next to the Index files.
+        use tantivy::Directory as _;
+        let file = searcher.index().directory().open_read(std::path::Path::new(crate::exp::DOCS))?.read_bytes()?;
+        return Ok(crate::exp::read(&file, column.first(address.doc_id).expect("doc_ref")));
+    }
     let doc: TantivyDocument = searcher.doc(address)?;
     let bytes = doc.get_first(schema.get_field("doc").expect("field of the schema")).and_then(|v| v.as_bytes()).expect("stored doc");
-    Ok(serde_json::from_slice(bytes).expect("stored JSON"))
+    Ok(crate::exp::decode(bytes))
 }
 
 /// The countries where the label puts the house number after the street (`localNamingConventions.js`).
