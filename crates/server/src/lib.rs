@@ -401,15 +401,14 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
             }
             // `admin_multi_match_first` and `admin_multi_match_last` on the `admin` text of the Parser.
             let words: Vec<&str> = admin.split_whitespace().collect();
+            let fields = |suffix: &str, name: &str| -> Vec<(String, f32)> {
+                index::PLACETYPES.iter().map(|pt| (format!("parent_{pt}{suffix}"), 1.0)).chain([(name.to_owned(), 1.5)]).collect()
+            };
             if words.len() >= 2 {
-                let head = words[..words.len() - 1].join(" ");
-                let mut v: Vec<Box<dyn Query>> =
-                    index::PLACETYPES.iter().filter_map(|pt| iq::match_min(schema, &format!("parent_{pt}"), Analyzer::Admin, &head, |_| 1, 1.0)).collect();
-                v.extend(iq::match_min(schema, "phrase_default", Analyzer::Admin, &head, |_| 1, 1.5));
-                scoring.push(iq::any(v));
+                scoring.push(search::cross_fields(schema, &fields("", "phrase_default"), Analyzer::Admin, &words[..words.len() - 1].join(" ")));
             }
             if let Some(last) = words.last() {
-                scoring.push(iq::any(ngram_fields(last)));
+                scoring.push(search::cross_fields(schema, &fields("_ngram", "name_default"), Analyzer::Admin, last));
             }
             search::query(scoring, Vec::new(), search::filters(&data, schema, &s.clean))
         });

@@ -76,6 +76,31 @@ pub fn query(scoring: Vec<Option<Box<dyn Query>>>, should: Vec<Box<dyn Query>>, 
     Some(Box::new(BooleanQuery::new(clauses)))
 }
 
+/// `multi_match` with `type: cross_fields` and `operator: or`: for each token position, the best of the fields
+/// (`dis_max`, the synonyms of the position included), then the sum of the positions.
+/// shortcut: no blended idf (Lucene `BlendedTermQuery` takes the highest document frequency of the fields); write
+/// one if a test shows a different order.
+pub fn cross_fields(schema: &Schema, fields: &[(String, f32)], analyzer: analysis::Analyzer, text: &str) -> Option<Box<dyn Query>> {
+    use index::tantivy::query::{BoostQuery, DisjunctionMaxQuery, TermQuery};
+    use index::tantivy::schema::IndexRecordOption;
+    let mut positions: Vec<(usize, Vec<Box<dyn Query>>)> = Vec::new();
+    for (p, w) in index::search::tokens(analyzer, text) {
+        let v = match positions.iter_mut().find(|(x, _)| *x == p) {
+            Some((_, v)) => v,
+            None => &mut positions.push_mut((p, Vec::new())).1,
+        };
+        for (field, boost) in fields {
+            if let Ok(f) = schema.get_field(field) {
+                let t = TermQuery::new(index::tantivy::Term::from_field_text(f, &w), IndexRecordOption::WithFreqs);
+                v.push(Box::new(BoostQuery::new(Box::new(t), *boost)));
+            }
+        }
+    }
+    let clauses: Vec<(Occur, Box<dyn Query>)> =
+        positions.into_iter().filter(|(_, v)| !v.is_empty()).map(|(_, v)| (Occur::Should, Box::new(DisjunctionMaxQuery::new(v)) as Box<dyn Query>)).collect();
+    (!clauses.is_empty()).then(|| Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>)
+}
+
 /// The Places of the best `querySize` documents of all the Partitions, best first, with their score.
 pub fn places(data: &Data, clean: &Map<String, Value>, geo: &Geo, build: impl Fn(&Schema) -> Option<Box<dyn Query>>) -> Vec<(f32, Value)> {
     let size = clean.get("querySize").and_then(Value::as_u64).unwrap_or(20) as usize;
