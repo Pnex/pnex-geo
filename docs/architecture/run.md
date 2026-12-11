@@ -268,3 +268,9 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Interpolation size: Pelias uses about 176 GB for the planet, and its temporary files filled the production disk (analysis journal §7). Measure our size on France. Do not copy the address points into a second store: the address Places are already in the Index.
 - Road reverse: collect a test set of real Traces (motorway next to a service road, interchange, tunnel, bridge over a street). The user has field cases from Pelias in production.
 - Road reverse: which road classes go in the Road index (`motorway`, `trunk`, `primary` at least) and the size of the index for the planet.
+- Index size, Belgium (journal `2026-12-11-index-size-belgium.md`): the store is 35 % of the Index, the edge n-grams 30 % and the fieldnorms 19 %. Each change below keeps the `/v1/place` and `/v1/reverse` parity.
+  - `doc` in postcard with docstore zstd (`e3`): −14 %. No fieldnorms on the raw fields (`e6`): −7 %. Together with the sort of `e5`: −21 %. The user must choose if they become the default.
+  - Without the edge n-grams (`e2`): −30 %, but a prefix query on the term dictionary is 57 times slower at p50 and 137 times at p95. The user must choose between the two. Measure the autocomplete parity of each option after the port of autocomplete.
+  - Doc ids sorted by `rank` (`e5`): same size. An early stop is possible only for an order by importance, not for the Pelias order.
+  - Each indexed field costs one byte per document in fieldnorms, also with no value. 9 of the 16 placetypes are empty in Belgium. Measure them on the planet.
+- Backlog (not designed): Photon API (`/api`, `/reverse`) on the same Index. Typo pre-filter with 64-bit letter masks. Word bloom filter per Partition. Load shedding (`503` with `Retry-After`, a new request of the same `session` replaces the old one). libpostal loaded only when `/v1/search` is on. Sealed accuracy benchmark against Pelias, Photon and Tachyon.

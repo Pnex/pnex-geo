@@ -35,7 +35,7 @@ flowchart LR
 | Domain | Next | Doc |
 |---|---|---|
 | Storage and Cache | `blocks` mode benchmark, `foyer` check | `storage.md` §7 |
-| Run | Analyzers, Parser port, libpostal binding | `run.md` §7 |
+| Run | Analyzers, Parser port, libpostal binding, Index size choices | `run.md` §7 |
 | Data model | WOF layers, OSM popularity | `data-model.md` §6 |
 | Ingestion | deduplication rule, Overture as a Source | `ingestion.md` §7 |
 | Distribution | public Bucket, files per region | `distribution.md` §7 |
@@ -54,3 +54,4 @@ flowchart LR
 - Overture addresses next to OA, or in place of OA.
 - Road classes of the Road index, and the test set of real Traces.
 - Name of the binary.
+- Index size: default experiments, edge n-grams or prefix on the term dictionary, `doc` inside or outside the Index (`run.md` §7, `storage.md` §7).

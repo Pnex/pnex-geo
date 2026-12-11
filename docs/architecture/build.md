@@ -164,4 +164,5 @@ Toolbox image: `geo` (with libpostal linked), the libpostal model, `osmium-tool`
 - WOF: the SQLite files of `data.geocode.earth` date from 2025-10-14. Choose between these files and a Stage that reads the `whosonfirst-data` git repositories.
 - OA: the global collection (76.8 GB) has all the sources. Compare with the Overture addresses theme, which contains only permissive sources.
 - Cloud provider and machine type of the Build machine. This is the user's choice.
+- Places table in Parquet partitioned per country (DataFusion), so the weekly Build makes again only the countries that changed.
 - The OSM daily diffs: confirm the replication URL and the time to apply 7 days of diffs.
