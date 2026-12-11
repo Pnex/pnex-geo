@@ -37,11 +37,27 @@ const EXPECTED: [&str; 19] = [
 
 /// `sanitizer/search.js` on the query parameters, in their order. `defaults` is `api.defaultParameters`.
 pub fn search(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
+    sanitize(query, accept_language, tm, defaults, false)
+}
+
+/// `sanitizer/autocomplete.js`: as `search`, but `_text_pelias_parser` sanitizes the text and sets `parsed_text`
+/// before `_address_layer_filter`.
+pub fn autocomplete(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
+    sanitize(query, accept_language, tm, defaults, true)
+}
+
+fn sanitize(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)], parser: bool) -> Sanitized {
     let mut s = Sanitized::default();
     let raw = collect(query, &GROUPS, defaults, &mut s);
     let get = |k: &str| raw.get(k);
 
     text(get("text"), &mut s);
+    if parser && s.errors.is_empty() {
+        let t = parser_text(get("text").unwrap_or(""));
+        s.clean.insert("parser".into(), json!("pelias"));
+        s.clean.insert("parsed_text".into(), Value::Object(crate::pelias_parser::parsed_text(&t)));
+        s.clean.insert("text".into(), json!(t));
+    }
     size(get("size"), &mut s);
     targets("layers", get("layers"), &tm.layer_mapping, &mut s);
     targets("sources", get("sources"), &tm.source_mapping, &mut s);
@@ -304,15 +320,24 @@ fn list(s: &Sanitized, key: &str) -> Option<Vec<String>> {
     s.clean.get(key)?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
 }
 
-/// `sanitizer/_address_layer_filter.js`, before any parse: the input is the text.
+/// `sanitizer/_address_layer_filter.js`. The input is the `subject` of `parsed_text` (autocomplete), else the text.
 fn address_layer_filter(tm: &TypeMapping, s: &mut Sanitized) {
     const WARNING: &str = "performance optimization: excluding 'address' layer";
     if list(s, "positive_layers").is_some_and(|l| !l.is_empty()) {
         return;
     }
-    let Some(input) = s.clean.get("text").and_then(Value::as_str) else { return };
-    let words = input.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty()).count();
-    let numeral = input.chars().any(|c| c.is_ascii_digit());
+    let Some(text) = s.clean.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return };
+    let t = s.clean.get("parsed_text").and_then(Value::as_object);
+    let get = |k: &str| t.and_then(|t| t.get(k)).and_then(Value::as_str);
+    let input = match (get("subject"), get("housenumber"), get("street")) {
+        (Some(subject), _, _) => subject.to_owned(),
+        (None, Some(number), Some(street)) => format!("{number} {street}"),
+        _ => text.to_owned(),
+    };
+    let words = input.split(char::is_whitespace).filter(|w| !w.is_empty()).count();
+    // The numerals of the street (`6 Ru`) do not count.
+    let rest = get("street").map_or(input.clone(), |street| input.replacen(street, "", 1));
+    let numeral = rest.chars().any(|c| c.is_ascii_digit());
     if words >= 2 && numeral {
         return;
     }
@@ -614,4 +639,27 @@ pub fn request_language(lang: Option<&str>, header: Option<&str>, warnings: &mut
 /// The `lang` object of `geocoding.query`.
 pub fn lang_json(l: &index::place::Lang) -> Value {
     json!({ "name": l.name, "iso6391": l.iso6391, "iso6393": l.iso6393, "via": l.via, "defaulted": l.defaulted() })
+}
+
+#[cfg(test)]
+mod address_filter_tests {
+    use std::collections::BTreeMap;
+
+    use crate::targets::TypeMapping;
+
+    #[test]
+    fn street_numerals_do_not_count() {
+        let c: BTreeMap<(String, String), u64> =
+            [("openaddresses", "address"), ("openstreetmap", "street")].into_iter().map(|(s, l)| ((s.to_owned(), l.to_owned()), 1)).collect();
+        let tm = TypeMapping::from_counts(&c);
+        let layers = |text: &str, autocomplete: bool| {
+            let q = [("text".to_owned(), text.to_owned())];
+            let s = if autocomplete { super::autocomplete(&q, None, &tm, &[]) } else { super::search(&q, None, &tm, &[]) };
+            s.clean.get("layers").cloned()
+        };
+        // The Parser reads "6 Ru" as a street: no house number, so no address.
+        assert_eq!(layers("6 Ru", true), Some(serde_json::json!(["street"])));
+        assert_eq!(layers("6 Ru", false), None);
+        assert_eq!(layers("6 Rue Neuve", true), None);
+    }
 }

@@ -358,13 +358,12 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 /// name (edge n-gram) or of an Admin area, with a constant score, and `focus_point_distance_filter`. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let mut s = sanitize::search(&q, header, &data.types, &data.defaults());
+    let s = sanitize::autocomplete(&q, header, &data.types, &data.defaults());
     let mut features = Vec::new();
     if s.errors.is_empty() {
         // `_text_pelias_parser`, then `_tokenizer`: the complete words and the last word, which can be a prefix.
-        let raw = q.iter().find(|(k, _)| k == "text").map_or("", |(_, v)| v.as_str());
-        let text = sanitize::parser_text(raw);
-        let t = pelias_parser::parsed_text(&text);
+        let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+        let t = s.clean.get("parsed_text").and_then(Value::as_object).cloned().unwrap_or_default();
         let (complete, incomplete) = autocomplete_tokens(&s.clean, &text, &t);
         let admin = t.get("admin").and_then(Value::as_str).unwrap_or("").to_owned();
         let street = t.contains_key("street");
@@ -416,9 +415,6 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         });
         let places: Vec<Value> = places.into_iter().map(|p| p.1).collect();
         features = search::features(&data, &s.clean, &places, |_, _| {});
-        s.clean.insert("text".into(), json!(text));
-        s.clean.insert("parser".into(), json!("pelias"));
-        s.clean.insert("parsed_text".into(), Value::Object(t));
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
 }
