@@ -175,7 +175,7 @@ stateDiagram-v2
 - **D6 tantivy in the binary.** tantivy (MIT) is a library, so we control the score, the tokenizers and the Fast fields. Rejected: Meilisearch (fixed ranking rules, cannot copy the Pelias score), Quickwit (made for logs), Elasticsearch.
 - **D7 Reverse with Cells.** The Index keeps S2 Cells as terms. Reverse and geo filters use them, with no R-tree in memory.
 - **D8 Admin lookup with the WOF Hierarchy.** The `admin` crate reads the WOF polygons (simplified at 0.0003°, outer ring) from a FlatGeobuf file in the Artifact. The R-tree is the packed Hilbert R-tree of FlatGeobuf, built by the Build (D38). The first hit gives all the ids of its `Hierarchy[0]`. A `neighbourhood` hit is not trusted: the search continues to the next layer. When two polygons of one layer contain the point, the first in the `rbush` 2.0.2 order wins, as in `polygon-lookup` (port in `admin`). The polygons are a Pinned part (`storage.md` D13).
-- **D9 libpostal through FFI, plus the Parser.** The binary links libpostal (C, MIT) and calls it in the same process, with no separate service. Search calls libpostal first and the Parser second, as in Pelias. Autocomplete uses the Parser only. Interpolation uses `expand_address`. Cost: about 2 GiB of RAM and a model folder of about 2 GB on the local disk.
+- **D9 libpostal through FFI, plus the Parser.** The binary links libpostal (C, MIT) and calls it in the same process, with no separate service. Search calls libpostal first and the Parser second, as in Pelias. Autocomplete uses the Parser only. Interpolation uses `expand_address`. Cost: about 2 GiB of RAM and a model folder of about 2 GB on the local disk. D52 replaces the FFI with a Rust port.
 - **D29 Pelias Analyzers in tantivy.** Custom tantivy filters copy the `pelias/schema` chain: punctuation and NFKC before the tokenizer, folding, ordinals, edge n-gram 1-24, synonyms at the same position. The synonyms apply at index time only. The synonym files come from `pelias/schema` (MIT).
 - **D30 Sub-query per Fallback clause.** tantivy has no named queries. Each Fallback clause is one Sub-query, so the trim by granularity knows the layer of each result.
 - **D31 Score in our code.** A tantivy collector computes the Pelias `function_score` with the constants of `api/query/*_defaults.js` (`log1p` = log10(1 + x), max boost 20, focus scale 50 km, decay 0.5).
@@ -186,6 +186,7 @@ stateDiagram-v2
 - **D38 Data in final form, no build at start.** The Build writes each Component ready to read: Index, FlatGeobuf admin polygons with their packed R-tree, `fst` of the Coarse geocoder. The FlatGeobuf R-tree also works with Range reads, so the admin polygons can stay on S3 behind the Cache. This corrects the long start of pip-service.
 - **D39 Readiness per Component.** The HTTP port opens first. Each route waits only for its own Components. A slow Component does not block the others.
 - **D51 Compact Index storage.** The `doc` field is in postcard with the docstore in zstd. The doc ids follow `rank` (popularity, then population). The raw fields have no fieldnorms. The edge n-grams stay. Result on Belgium: −21 %, same parity (journal `2026-12-11-index-size-belgium.md`).
+- **D52 Port libpostal to Rust.** The C library has had no new version for 9 years. A crate of the workspace gives `parse_address` and `expand_address` in Rust, with the same results on the published model files. It replaces the FFI of D9.
 
 ## 6. Interfaces
 
@@ -293,7 +294,12 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Parser port: 2 to 3 weeks (estimate of the analysis). Use `indexmap`: the JS result depends on the order of the object keys.
 - libpostal (crate `postal`): the 5 functions of the parser, declared by hand. The build links `libpostal.a` from `LIBPOSTAL_DIR`. Without the file, the crate builds with stubs and libpostal is absent. `LIBPOSTAL_DATA` names the model folder. The model loads in 7 s, in a background thread. A Mutex permits one parse at a time: check thread safety, then remove it.
 - Parser (crate `parser`): a port of `pelias/parser` 5.0.0. On 5,518 texts, it gives the same solutions as the JS Parser (`tools/parser_compare.py`), 5 times faster. On the 337 texts where the Oracle uses the Parser, the `parsed_text` is the same 333 times. In the 4 other cases, libpostal and the Fallback query of PNeX Pelias find a result. Autocomplete uses it as its text sanitizer, before `_address_layer_filter`, as in Pelias. Then `_tokenizer` and the views `admin_multi_match_first` and `admin_multi_match_last` use its `parsed_text`.
-- Static link of libpostal in the release binary (musl and glibc), and the time of the model load at start.
+- libpostal in Rust (D52), in this order:
+  1. Read the model files of libpostal 1.1 (the address parser CRF, the language classifier, the dictionaries of `expand_address`).
+  2. Port `parse_address`, then `expand_address`.
+  3. Compare with the C library on the texts of `tools/parser_compare.py` and of `tools/compare_text.py`: the same labels and the same expansions.
+  4. Remove the FFI, `LIBPOSTAL_DIR` and the Mutex of the crate `postal`. Measure the model load time and the memory.
+- Open question for D52: keep the published model files of libpostal, or train the model again from new data.
 - Measure p95 latency in each Cache mode, with `tools/load` (`k6`). On the local disk, without the Cache, the p95 is 19 ms to 44 ms on the text routes (journal `2026-12-11-load-test-all-routes.md`).
 - Interpolation size: Pelias uses about 176 GB for the planet, and its temporary files filled the production disk (analysis journal §7). Measure our size on France. Do not copy the address points into a second store: the address Places are already in the Index.
 - Road reverse: collect a test set of real Traces (motorway next to a service road, interchange, tunnel, bridge over a street). The user has field cases from Pelias in production.
