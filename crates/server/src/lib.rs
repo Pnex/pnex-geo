@@ -20,6 +20,7 @@ pub mod fallback;
 pub mod pelias_parser;
 pub mod sanitize;
 pub mod search;
+mod sorting;
 pub mod targets;
 
 /// One Index per Partition, and the data of `changeLanguage`.
@@ -29,12 +30,25 @@ pub struct Data {
     pub types: TypeMapping,
     /// The Admin areas of the coarse reverse (`pelias/pip-service`).
     pub admin: admin::AdminIndex,
-    /// The names and abbreviations of the Admin areas in all the languages, after `peliasQuery`, to their placetype and WOF id.
-    pub admin_names: HashMap<String, Vec<(String, i64)>>,
+    /// `pelias/placeholder`: the Admin areas named in a text.
+    pub placeholder: placeholder::Placeholder,
+    /// `api.defaultParameters`, from `DEFAULT_PARAMETERS` (`focus.point.lat=50.85&focus.point.lon=4.35`).
+    pub defaults: Vec<(String, String)>,
 }
 
 impl Data {
-    pub fn open(dirs: &[impl AsRef<std::path::Path>], translations: Translations, admin: admin::AdminIndex) -> index::tantivy::Result<Data> {
+    fn defaults(&self) -> Vec<(&str, &str)> {
+        self.defaults.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+}
+
+impl Data {
+    pub fn open(
+        dirs: &[impl AsRef<std::path::Path>],
+        translations: Translations,
+        admin: admin::AdminIndex,
+        placeholder: placeholder::Placeholder,
+    ) -> index::tantivy::Result<Data> {
         let mut partitions = Vec::new();
         for dir in dirs {
             let i = Index::open_in_dir(dir)?;
@@ -43,18 +57,9 @@ impl Data {
         }
         let searchers: Vec<_> = partitions.iter().map(|(r, s): &(IndexReader, Schema)| (r.searcher(), s.clone())).collect();
         let types = TypeMapping::discover(&searchers)?;
-        let mut admin_names: HashMap<String, Vec<(String, i64)>> = HashMap::new();
-        for a in admin.areas() {
-            // The abbreviation too: Pelias matches `parent.<placetype>_a` (`BEL`, `BU`).
-            let names = std::iter::once(&a.name).chain(&a.abbr).chain(translations.get(&a.id).into_iter().flat_map(|t| t.values()));
-            for n in names {
-                let v = admin_names.entry(search::key(n)).or_default();
-                if !v.iter().any(|x| x.1 == a.id) {
-                    v.push((a.placetype.clone(), a.id));
-                }
-            }
-        }
-        Ok(Data { partitions, translations, types, admin, admin_names })
+        let defaults = std::env::var("DEFAULT_PARAMETERS").unwrap_or_default();
+        let defaults = defaults.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+        Ok(Data { partitions, translations, types, admin, placeholder, defaults })
     }
 }
 
@@ -265,7 +270,7 @@ async fn nearby(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Que
 fn reverse_chain(data: &Data, headers: &HeaderMap, q: &[(String, String)], nearby: bool) -> (StatusCode, Json<Value>) {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let rest: Vec<(String, String)> = q.iter().filter(|(k, _)| !(nearby && k == "categories")).cloned().collect();
-    let mut s = sanitize::reverse(&rest, header, &data.types, &[]);
+    let mut s = sanitize::reverse(&rest, header, &data.types, &data.defaults());
     if nearby {
         sanitize::categories(q.iter().find(|(k, _)| k == "categories").map(|(_, v)| v.as_str()), &mut s);
     }
@@ -353,7 +358,7 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 /// name (edge n-gram) or of an Admin area, with a constant score, and `focus_point_distance_filter`. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let mut s = sanitize::search(&q, header, &data.types, &[]);
+    let mut s = sanitize::search(&q, header, &data.types, &data.defaults());
     let mut features = Vec::new();
     if s.errors.is_empty() {
         // `_text_pelias_parser`, then `_tokenizer`: the complete words and the last word, which can be a prefix.
@@ -444,7 +449,7 @@ fn autocomplete_tokens(clean: &Map<String, Value>, text: &str, t: &Map<String, V
 /// Fallback query, then the Parser and the `search_pelias_parser` query.
 async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let mut s = sanitize::search(&q, header, &data.types, &[]);
+    let mut s = sanitize::search(&q, header, &data.types, &data.defaults());
     let mut features = Vec::new();
     if s.errors.is_empty() {
         let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -452,9 +457,9 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let wof_only = search::strings(&s.clean, "sources") == ["whosonfirst"];
         let libpostal_text = if wof_only { None } else { search::libpostal(&text) };
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
-        // With a libpostal parse: Placeholder for Admin areas only, else `address_search_using_ids`, then the Fallback query.
+        // Placeholder for Admin areas only, else `address_search_using_ids`, then the Fallback query.
         let hits = match &libpostal_text {
-            Some(t) if fallback::admin_only(t) => Some(fallback::admin_places(&data, &s.clean, t, &geo)),
+            _ if fallback::geodisambiguation(&s.clean, libpostal_text.as_ref()) => Some(fallback::placeholder_places(&data, &s.clean, &text)),
             Some(t) if fallback::applies(t) => {
                 fallback::with_ids_applies(t).then(|| fallback::with_ids(&data, &s.clean, t, &geo)).flatten().or_else(|| fallback::places(&data, &s.clean, t, &geo))
             }
@@ -476,6 +481,10 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
                 (search::places(&data, &s.clean, &geo, |schema| pelias_parser::query(&data, schema, &s.clean, &t, &text)), t)
             }
         };
+        let mut hits = hits;
+        if sorting::admin_only(&hits) {
+            sorting::sort(&mut hits, &s.clean);
+        }
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |_, f| {
             let c = search::fallback_confidence(Some(&parsed_text), f["properties"]["layer"].as_str().unwrap_or(""));
@@ -538,7 +547,7 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
     }
     let mut rest: Vec<(String, String)> = q.iter().filter(|(k, _)| !STRUCTURED.iter().any(|(p, _)| p == k)).cloned().collect();
     rest.push(("text".into(), fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")));
-    let mut s = sanitize::search(&rest, header, &data.types, &[]);
+    let mut s = sanitize::search(&rest, header, &data.types, &data.defaults());
     s.clean.remove("text");
     if fields.is_empty() {
         s.errors.retain(|e| !e.contains("'text'"));
@@ -555,6 +564,10 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
         }
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
         let hits = fallback::structured_places(&data, &s.clean, &t, &geo);
+        let mut hits = hits;
+        if sorting::admin_only(&hits) {
+            sorting::sort(&mut hits, &s.clean);
+        }
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |_, f| {
             let c = search::fallback_confidence(Some(&t), f["properties"]["layer"].as_str().unwrap_or(""));

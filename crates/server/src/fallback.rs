@@ -7,7 +7,7 @@ use analysis::Analyzer;
 use index::search::{self as q, Geo};
 use index::tantivy::query::Query;
 use index::tantivy::schema::Schema;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{Data, search};
 
@@ -35,10 +35,69 @@ pub fn applies(t: &Map<String, Value>) -> bool {
         || (set("postalcode") && admin.iter().any(|k| set(k)))
 }
 
-/// libpostal found only Admin areas: Placeholder answers in Pelias. shortcut: the Admin clauses in one query, in
-/// place of the Placeholder index; port Placeholder (`run.md` §7) for its ranking.
-pub fn admin_only(t: &Map<String, Value>) -> bool {
-    !t.is_empty() && t.keys().all(|k| SECONDARY.iter().any(|(s, _)| s == k))
+/// `placeholderGeodisambiguationShouldExecute`: libpostal found only Admin areas (`isAdminOnlyAnalysis`), or the
+/// request asks for WOF only, and the layers are not only `venue`, `address` or `street`, with no `categories`.
+pub fn geodisambiguation(clean: &Map<String, Value>, t: Option<&Map<String, Value>>) -> bool {
+    let layers = search::strings(clean, "layers");
+    let sources = search::strings(clean, "sources");
+    let only_non_admin = !layers.is_empty() && layers.iter().all(|l| matches!(l.as_str(), "venue" | "address" | "street"));
+    let parts = ["unit", "housenumber", "street", "query", "category", "postalcode"];
+    let admin_only = t.is_some_and(|t| parts.iter().all(|k| t.get(*k).and_then(Value::as_str).is_none_or(str::is_empty)));
+    !only_non_admin
+        && !clean.contains_key("categories")
+        && (sources == ["whosonfirst"] || admin_only && (sources.is_empty() || sources.iter().any(|s| s == "whosonfirst")))
+}
+
+/// `controller/placeholder.js` for `placeholderGeodisambiguation`: the Places of the Admin areas that Placeholder
+/// finds in the text. shortcut: the WOF documents of the Index in place of the documents that the controller makes
+/// from the Placeholder lineage, so the parents can differ when an area has more than one hierarchy; build the
+/// parents from `r.lineage` if a test shows a difference.
+pub fn placeholder_places(data: &Data, clean: &Map<String, Value>, text: &str) -> Vec<(f32, Value)> {
+    let mut out = Vec::new();
+    for r in placeholder(data, clean, text, false) {
+        let gid = format!("whosonfirst:{}:{}", r.placetype, r.id);
+        if let Some(mut p) = data.partitions.iter().find_map(|(reader, schema)| index::place::lookup(&reader.searcher(), schema, &gid).ok().flatten()) {
+            // `synthesizeDocs` sets one name, the Placeholder name: the other names must not make two areas duplicates.
+            if let Some(name) = r.name.clone() {
+                p["name"] = json!({ "default": [name] });
+            }
+            // `synthesizeDocs` takes the population and the popularity of Placeholder, for `pelias-sorting`.
+            p["population"] = json!(r.population.filter(|n| *n >= 0));
+            p["popularity"] = json!(r.popularity.filter(|n| *n >= 0));
+            // No `_score`: `pelias-sorting` reads NaN.
+            out.push((f32::NAN, p));
+        }
+    }
+    out
+}
+
+/// The Placeholder results that the controller keeps: a name, the asked layers (not with a street), and the
+/// `boundary.*` filters (`geometricFiltersApply`).
+fn placeholder(data: &Data, clean: &Map<String, Value>, text: &str, street: bool) -> Vec<placeholder::SearchResult> {
+    let lang = crate::lang_of(clean).iso6393;
+    let results = data.placeholder.search(text, Some(lang.as_str()).filter(|l| !l.is_empty())).unwrap_or_default();
+    let layers = search::strings(clean, "layers");
+    let countries = search::strings(clean, "boundary.country");
+    let gid = clean.get("boundary.gid").and_then(Value::as_str).and_then(|g| g.parse::<i64>().ok());
+    let f = |k: &str| clean.get(k).and_then(Value::as_f64);
+    let lineage = |r: &placeholder::SearchResult, ok: &dyn Fn(&placeholder::LineageParent, &str) -> bool| {
+        r.lineage.as_ref().is_none_or(|ls| ls.iter().any(|l| l.iter().any(|(pt, p)| ok(p, pt))))
+    };
+    results
+        .into_iter()
+        .filter(|r| r.name.as_ref().and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()))
+        .filter(|r| street || layers.is_empty() || layers.contains(&r.placetype))
+        .filter(|r| countries.is_empty() || lineage(r, &|p, pt| pt == "country" && p.abbr.as_ref().and_then(Value::as_str).is_some_and(|a| countries.iter().any(|c| c == a))))
+        .filter(|r| match (f("boundary.rect.min_lat"), f("boundary.rect.min_lon"), f("boundary.rect.max_lat"), f("boundary.rect.max_lon")) {
+            (Some(s), Some(w), Some(n), Some(e)) => (s..=n).contains(&r.geom.lat) && (w..=e).contains(&r.geom.lon),
+            _ => true,
+        })
+        .filter(|r| match (f("boundary.circle.lat"), f("boundary.circle.lon"), f("boundary.circle.radius")) {
+            (Some(lat), Some(lon), Some(km)) => index::search::km(lat, lon, r.geom.lat, r.geom.lon) <= km,
+            _ => true,
+        })
+        .filter(|r| gid.is_none_or(|g| lineage(r, &|p, _| p.id == g)))
+        .collect()
 }
 
 /// The Places of the most granular layer that matches. `None` if no clause matches.
@@ -82,15 +141,14 @@ pub fn with_ids_applies(t: &Map<String, Value>) -> bool {
     t.contains_key("street") && !t.contains_key("query") && !t.contains_key("category")
 }
 
-/// `address_search_using_ids`: the address, else the street, with a parent among the Admin areas named in the text.
-/// The ids come from `Data::admin_names` in place of Placeholder, in the first granularity band with an id.
+/// `address_search_using_ids`: the address, else the street, with a parent among the Admin areas that Placeholder
+/// finds in the Admin parts of the text (`placeholderIdsLookup`), in the first granularity band with an id.
 pub fn with_ids(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>, geo: &Geo) -> Option<Vec<(f32, Value)>> {
     const BAND: [&str; 8] = ["neighbourhood", "borough", "locality", "localadmin", "region", "macroregion", "dependency", "country"];
-    let named: Vec<(String, i64)> = SECONDARY
-        .iter()
-        .filter_map(|(k, _)| t.get(*k).and_then(Value::as_str))
-        .flat_map(|v| data.admin_names.get(&search::key(v)).cloned().unwrap_or_default())
-        .collect();
+    // `PlaceHolder.js`: with a street, the text is the Admin parts.
+    let admin: Vec<&str> = SECONDARY.iter().filter_map(|(k, _)| t.get(*k).and_then(Value::as_str)).collect();
+    let named: Vec<(String, i64)> =
+        if admin.is_empty() { Vec::new() } else { placeholder(data, clean, &admin.join(" "), true).into_iter().map(|r| (r.placetype, r.id)).collect() };
     let has = |pts: &[&str]| named.iter().any(|(pt, _)| pts.contains(&pt.as_str()));
     // The band of `locality` also takes `macrocounty`. No id: no filter, as Pelias when Placeholder finds nothing.
     let band: Option<Vec<&str>> = if has(&BAND) {
@@ -123,13 +181,6 @@ pub fn with_ids(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>,
             search::query(must, should, filters)
         });
         (!hits.is_empty()).then_some(hits)
-    })
-}
-
-/// All the Admin clauses in one query (see `admin_only`).
-pub fn admin_places(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>, geo: &Geo) -> Vec<(f32, Value)> {
-    search::places(data, clean, geo, |schema| {
-        q::any(LAYERS[3..].iter().filter_map(|layer| clause(data, schema, clean, t, layer)).collect())
     })
 }
 
@@ -226,7 +277,11 @@ mod tests {
         assert!(super::applies(&t(json!({"postalcode": "1000", "city": "bruxelles"}))));
         assert!(!super::applies(&t(json!({"query": "atomium"}))));
         assert!(!super::applies(&t(json!({"city": "gent"}))));
-        assert!(super::admin_only(&t(json!({"city": "gent"}))));
-        assert!(!super::admin_only(&t(json!({"query": "atomium", "city": "gent"}))));
+        let none = serde_json::Map::new();
+        assert!(super::geodisambiguation(&none, Some(&t(json!({"city": "gent"})))));
+        assert!(!super::geodisambiguation(&none, Some(&t(json!({"query": "atomium", "city": "gent"})))));
+        assert!(!super::geodisambiguation(&none, Some(&t(json!({"postalcode": "9000", "city": "gent"})))));
+        assert!(!super::geodisambiguation(&t(json!({"layers": ["address"]})), Some(&t(json!({"city": "gent"})))));
+        assert!(super::geodisambiguation(&t(json!({"sources": ["whosonfirst"]})), None));
     }
 }

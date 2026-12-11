@@ -113,11 +113,6 @@ pub fn features(data: &Data, clean: &Map<String, Value>, places: &[Value], mut e
     out
 }
 
-/// The key of a name in `Data::admin_names`: its tokens after `peliasQuery`.
-pub fn key(name: &str) -> String {
-    analysis::analyze(analysis::Analyzer::Query, name).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ")
-}
-
 /// The parts of a search text. shortcut: a few rules in place of libpostal and the Parser (D9); port them next.
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {

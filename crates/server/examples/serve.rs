@@ -11,8 +11,14 @@ async fn main() {
     let import_place = [args[2].parse().unwrap()];
     let admin =
         admin::AdminIndex::new(ingest::wof::admin_areas(&args[3..], &import_place).unwrap());
-    let data =
-        server::Data::open(&[dir.join("odbl"), dir.join("open")], translations, admin).unwrap();
+    let placeholder = placeholder::Placeholder::build(&args[3..], &import_place).unwrap();
+    let data = server::Data::open(
+        &[dir.join("odbl"), dir.join("open")],
+        translations,
+        admin,
+        placeholder,
+    )
+    .unwrap();
     let addr = std::env::var("GEO_ADDR").unwrap_or("127.0.0.1:4001".into());
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     eprintln!("ready on {addr} in {:.1?}", t.elapsed());

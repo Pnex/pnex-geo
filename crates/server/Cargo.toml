@@ -8,6 +8,7 @@ license.workspace = true
 # libpostal (D9): link with LIBPOSTAL_DIR at build, load the model with LIBPOSTAL_DATA.
 postal = { path = "../postal" }
 parser = { path = "../parser" }
+placeholder = { path = "../placeholder" }
 axum = "0.8"
 analysis = { path = "../analysis" }
 index = { path = "../index" }
