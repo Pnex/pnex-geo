@@ -3798,6 +3798,7 @@ dependencies = [
  "index",
  "ingest",
  "isocountry",
+ "parser",
  "postal",
  "serde_json",
  "tokio",
