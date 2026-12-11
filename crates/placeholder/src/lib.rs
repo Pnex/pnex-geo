@@ -1,0 +1,282 @@
+//! Port of Pelias Placeholder (`pelias/placeholder` 77ecc33, MIT) to Rust.
+//!
+//! `Placeholder::build` imports the WOF SQLite files as `cmd/wof_extract_sqlite.js` and
+//! `prototype/wof.js` do. `Placeholder::search` gives the same data as the JSON of
+//! `/parser/search`: the same ids in the same order, with the same fields.
+//! One module per JS file of `lib/` and `prototype/`. The token index stays in an
+//! in-memory SQLite database with the SQL of the JS, so the matches are the same.
+//! The MIT notice of the JS is in `LICENSE-pelias-placeholder`.
+
+mod analysis;
+mod descendant_population_index;
+mod diacritics;
+mod doc_store;
+mod js;
+mod permutations;
+mod queries;
+mod query;
+mod result;
+mod search;
+mod token_index;
+mod tokenize;
+mod unicode;
+mod wof;
+
+use std::path::Path;
+use std::sync::Mutex;
+
+pub use search::{LineageParent, SearchGeom, SearchResult};
+
+use doc_store::DocStore;
+use token_index::TokenIndex;
+
+pub type Error = rusqlite::Error;
+
+pub struct Placeholder {
+    // shortcut: one SQLite connection, so searches wait for each other; use a pool of connections when the server needs parallel searches.
+    index: Mutex<TokenIndex>,
+    store: DocStore,
+}
+
+impl Placeholder {
+    /// Import the WOF SQLite files `dbs` (`whosonfirst-data-*.db`).
+    /// `import_place` is `imports.whosonfirst.importPlace` of `pelias.json`: if it is not
+    /// empty, only these places, their descendants and their ancestors are imported.
+    pub fn build(dbs: &[impl AsRef<Path>], import_place: &[i64]) -> Result<Self, Error> {
+        let dbs: Vec<&Path> = dbs.iter().map(AsRef::as_ref).collect();
+        let index = TokenIndex::open_in_memory()?;
+        let mut store = DocStore::default();
+        index.db.execute_batch("BEGIN")?;
+        wof::extract(&dbs, import_place, |properties| {
+            if let Some(record) = wof::record(&properties) {
+                insert(&index, &mut store, record);
+            }
+        })?;
+        index.db.execute_batch("COMMIT")?;
+        index.populate()?;
+        Ok(Self {
+            index: Mutex::new(index),
+            store,
+        })
+    }
+
+    /// `/parser/tokenize?text=`: the groups of phrases of `text` that are in the index.
+    pub fn tokenize(&self, text: &str) -> Result<Vec<Vec<String>>, Error> {
+        self.with_index(|index| index.tokenize(text))
+    }
+
+    /// The number of documents.
+    pub fn len(&self) -> usize {
+        self.store.docs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store.docs.is_empty()
+    }
+
+    /// Write the index and the documents to a SQLite file with the tables of the JS
+    /// `store.sqlite3`, to compare the import with the JS one.
+    #[doc(hidden)]
+    pub fn dump(&self, path: &Path) -> Result<(), Error> {
+        self.with_index(|index| {
+            index
+                .db
+                .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+            let out = rusqlite::Connection::open(path)?;
+            out.execute_batch("BEGIN; CREATE TABLE docs( id INTEGER PRIMARY KEY, json TEXT );")?;
+            for doc in self.store.docs.values() {
+                out.execute(
+                    "INSERT INTO docs VALUES (?1, ?2)",
+                    rusqlite::params![doc.id, serde_json::to_string(doc).unwrap()],
+                )?;
+            }
+            out.execute_batch("COMMIT")
+        })
+    }
+
+    fn with_index<T>(&self, f: impl FnOnce(&TokenIndex) -> Result<T, Error>) -> Result<T, Error> {
+        f(&self.index.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// `insertWofRecord`: save the document, its tokens and its lineage.
+fn insert(index: &TokenIndex, store: &mut DocStore, record: wof::Record) {
+    let id = record.doc.id;
+    // As the JS, a document that SQLite refuses is not stored, but its tokens are.
+    let rank = (record.doc.rank.min, record.doc.rank.max);
+    if !store.docs.contains_key(&id)
+        && index
+            .set_rtree(id, record.doc.geom.bbox.as_deref(), rank)
+            .is_ok()
+    {
+        store.docs.insert(id, record.doc);
+    }
+    index
+        .set_tokens(id, &record.tokens)
+        .expect("insert tokens in memory");
+    index
+        .set_lineage(id, &record.parent_ids)
+        .expect("insert lineage in memory");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn placeholder(records: &[Value]) -> Placeholder {
+        let index = TokenIndex::open_in_memory().unwrap();
+        let mut store = DocStore::default();
+        for r in records {
+            insert(
+                &index,
+                &mut store,
+                wof::record(r.as_object().unwrap()).unwrap(),
+            );
+        }
+        index.populate().unwrap();
+        Placeholder {
+            index: Mutex::new(index),
+            store,
+        }
+    }
+
+    fn place(
+        id: i64,
+        placetype: &str,
+        name: &str,
+        population: i64,
+        hierarchy: Value,
+        names: Value,
+    ) -> Value {
+        let mut p = json!({
+            "wof:id": id, "wof:name": name, "wof:placetype": placetype, "mz:population": population,
+            "wof:hierarchy": hierarchy, "geom:latitude": 50.8, "geom:longitude": 4.3, "geom:bbox": "4.2,50.7,4.5,50.9",
+        });
+        p.as_object_mut()
+            .unwrap()
+            .extend(names.as_object().unwrap().clone());
+        p
+    }
+
+    fn fixture() -> Placeholder {
+        let be = json!([{"country_id": 1}]);
+        let bxl = json!([{"country_id": 1, "region_id": 2}]);
+        placeholder(&[
+            place(
+                1,
+                "country",
+                "Belgium",
+                11_000_000,
+                be,
+                json!({"name:fra_x_preferred": ["Belgique"], "wof:country_alpha3": "BEL", "iso:country": "BE"}),
+            ),
+            place(
+                2,
+                "region",
+                "Brussels",
+                1_200_000,
+                bxl,
+                json!({"name:nld_x_preferred": ["Brussel"], "wof:shortcode": "BU"}),
+            ),
+            place(
+                3,
+                "locality",
+                "Ixelles",
+                80_000,
+                json!([{"country_id": 1, "region_id": 2, "locality_id": 3}]),
+                json!({"name:nld_x_preferred": ["Elsene"]}),
+            ),
+            place(
+                4,
+                "locality",
+                "Brussels",
+                180_000,
+                json!([{"country_id": 1, "region_id": 2, "locality_id": 4}]),
+                json!({}),
+            ),
+        ])
+    }
+
+    fn ids(r: &[SearchResult]) -> Vec<i64> {
+        r.iter().map(|x| x.id).collect()
+    }
+
+    #[test]
+    fn search_as_js() {
+        let ph = fixture();
+        // The most populated first.
+        assert_eq!(ids(&ph.search("brussels", None).unwrap()), [2, 4]);
+        // A child of a matched parent.
+        assert_eq!(ids(&ph.search("elsene brussel", None).unwrap()), [3]);
+        assert_eq!(ids(&ph.search("ixelles belgium", None).unwrap()), [3]);
+        assert_eq!(
+            ph.tokenize("Ixelles, Belgique").unwrap(),
+            [["ixelles", "belgique"]]
+        );
+        assert!(ph.search("nowhere", None).unwrap().is_empty());
+
+        let r = &ph.search("elsene", Some("NLD")).unwrap()[0];
+        assert_eq!(
+            (r.name.clone(), r.language_defaulted),
+            (Some(json!("Elsene")), false)
+        );
+        let parents = &r.lineage.as_ref().unwrap()[0];
+        assert_eq!(parents["region"].name, Some(json!("Brussel")));
+        assert_eq!(parents["country"].abbr, Some(json!("BEL")));
+        assert!(parents["country"].language_defaulted);
+    }
+
+    #[test]
+    fn import_as_js() {
+        let r = |v: Value| wof::record(v.as_object().unwrap());
+        let base = json!({"wof:id": 5, "wof:placetype": "locality", "geom:latitude": "1", "geom:longitude": 1});
+        assert!(r(base.clone()).is_some());
+        let with = |k: &str, v: Value| {
+            let mut b = base.clone();
+            b[k] = v;
+            b
+        };
+        assert!(r(with("mz:is_current", json!("0"))).is_none());
+        assert!(r(with("edtf:deprecated", json!("2019-01-01"))).is_none());
+        assert!(r(with("edtf:deprecated", json!("uuuu"))).is_some());
+        assert!(r(with("wof:superseded_by", json!([9]))).is_none());
+        assert!(r(with("geom:latitude", json!("x"))).is_none());
+        assert_eq!(
+            r(with("geom:bbox", json!("2,2,1,1")))
+                .unwrap()
+                .doc
+                .geom
+                .bbox,
+            None
+        );
+        assert_eq!(
+            r(with("geom:bbox", json!("1,1,1,1")))
+                .unwrap()
+                .doc
+                .geom
+                .bbox
+                .as_deref(),
+            Some("1,1,1,1")
+        );
+        assert_eq!(
+            r(with("mz:population", json!("999")))
+                .unwrap()
+                .doc
+                .population,
+            Some(999)
+        );
+        // A record with an obscure language and a low population keeps no `name:*` token.
+        let rec = r(with("name:vol_x_preferred", json!(["Volapük"]))).unwrap();
+        assert!(rec.tokens.is_empty() && rec.doc.names.is_empty());
+        // The 639-2/B code becomes the 639-2/T code.
+        let rec = r(with("name:dut_x_preferred", json!(["Gent"]))).unwrap();
+        assert_eq!(
+            (
+                rec.tokens[0].lang.as_str(),
+                rec.doc.names.contains_key("nld")
+            ),
+            ("nld", true)
+        );
+    }
+}

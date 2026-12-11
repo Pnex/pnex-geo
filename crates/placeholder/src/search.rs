@@ -1,0 +1,167 @@
+//! Port of the route `server/routes/search.js` (`/parser/search`).
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::doc_store::{Doc, Geom};
+use crate::{Error, Placeholder};
+
+/// One result of `/parser/search`, with the fields and the JSON form of the JS response.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    pub id: i64,
+    /// The name in the requested language if the document has one, else the default name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abbr: Option<Value>,
+    pub placetype: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub population: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub popularity: Option<i64>,
+    /// One map per `wof:hierarchy` entry: parent placetype to parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<Vec<BTreeMap<String, LineageParent>>>,
+    pub geom: SearchGeom,
+    pub language_defaulted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchGeom {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    /// `minx,miny,maxx,maxy`, as written in WOF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageParent {
+    pub id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abbr: Option<Value>,
+    pub language_defaulted: bool,
+}
+
+impl From<&Geom> for SearchGeom {
+    fn from(g: &Geom) -> Self {
+        Self {
+            area: g.area,
+            bbox: g.bbox.clone(),
+            lat: g.lat,
+            lon: g.lon,
+        }
+    }
+}
+
+/// The ids of a `wof:hierarchy` value, as the JS uses them as object keys.
+fn hierarchy_id(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.parse().ok().filter(|id: &i64| id.to_string() == *s),
+        _ => None,
+    }
+}
+
+impl Placeholder {
+    /// `/parser/search?text=&lang=`: the documents that match `text`, the most populated first.
+    /// `lang` is used only if it has 3 characters, as in the JS.
+    // shortcut: no `placetype` filter and no `mode=live`; the API sends neither, add them for the demo routes.
+    pub fn search(&self, text: &str, lang: Option<&str>) -> Result<Vec<SearchResult>, Error> {
+        let ids = self.with_index(|index| index.query(text))?.ids;
+        let lang = lang
+            .filter(|l| l.encode_utf16().count() == 3)
+            .map(str::to_lowercase);
+        let lang = lang.as_deref();
+
+        let documents = self.store.get_many(ids);
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let parent_ids = documents
+            .iter()
+            .filter_map(|d| d.lineage.as_ref()?.as_array())
+            .flatten()
+            .filter_map(Value::as_object)
+            .flat_map(|l| l.values().filter_map(hierarchy_id));
+        let parents: HashMap<i64, &Doc> = self
+            .store
+            .get_many(parent_ids)
+            .into_iter()
+            .map(|d| (d.id, d))
+            .collect();
+
+        let mut results: Vec<SearchResult> = documents
+            .into_iter()
+            .map(|d| map_result(d, &parents, lang))
+            .collect();
+        // Stable sort, as V8: the highest population first, then the largest area.
+        results.sort_by(|a, b| {
+            let key = |r: &SearchResult| (r.population.unwrap_or(0), r.geom.area.unwrap_or(0.0));
+            let (ka, kb) = (key(a), key(b));
+            kb.0.cmp(&ka.0)
+                .then(kb.1.partial_cmp(&ka.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        Ok(results)
+    }
+}
+
+fn map_result(doc: &Doc, parents: &HashMap<i64, &Doc>, lang: Option<&str>) -> SearchResult {
+    let (name, language_defaulted) = match doc.name_in(lang) {
+        Some(name) => (Some(name.clone()), false),
+        None => (doc.name.clone(), true),
+    };
+    // shortcut: a record without `wof:hierarchy` gives no `lineage`; the JS answers 500 for it, Belgium has none.
+    let lineage = doc
+        .lineage
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let mut out = BTreeMap::new();
+                    for v in entry.as_object().into_iter().flat_map(|o| o.values()) {
+                        let Some(parent) = hierarchy_id(v).and_then(|id| parents.get(&id)) else {
+                            continue;
+                        };
+                        let (name, language_defaulted) = match parent.name_in(lang) {
+                            Some(name) => (Some(name.clone()), false),
+                            None => (parent.name.clone(), true),
+                        };
+                        out.insert(
+                            parent.placetype.clone(),
+                            LineageParent {
+                                id: parent.id,
+                                name,
+                                abbr: parent.abbr.clone(),
+                                language_defaulted,
+                            },
+                        );
+                    }
+                    out
+                })
+                .collect()
+        });
+    SearchResult {
+        id: doc.id,
+        name,
+        abbr: doc.abbr.clone(),
+        placetype: doc.placetype.clone(),
+        population: doc.population,
+        popularity: doc.popularity,
+        lineage,
+        geom: (&doc.geom).into(),
+        language_defaulted,
+    }
+}
