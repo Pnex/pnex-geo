@@ -276,7 +276,7 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
   | `search/admin`: Admin areas | 200 | 200 | 196 |
   | `search/forms` (300): address with postcode, postcode, street and locality, lower case | 262 | 299 | 289 |
 
-  By label, 99 % to 100 % of the Oracle top 10 is in the top 10 of PNeX Pelias. A same label with another gid is a duplicate of one address, for example two units of one OA address. Elasticsearch keeps the first one in the import order, and the Index does not keep this order. The other differences are equal scores, and the `interpolate` middleware of the Oracle: it changes a street into an address with the house number of the text (P4).
+  By label, 99 % to 100 % of the Oracle top 10 is in the top 10 of PNeX Pelias. A same label with another gid is a duplicate of one address, for example two units of one OA address. Elasticsearch keeps the first one in the import order, and the Index does not keep this order. The other differences are equal scores and the `interpolate` middleware of the Oracle (P4). This middleware changes a street into an address with the house number of the text.
 - Score: the BM25 statistics are the sums of all the Partitions (`index::search::Global`), as one Elasticsearch index with `dfs_query_then_fetch`. The filters (`layer`, `source`, the parent ids) add nothing to the score. The functions join the text score as in the query of Pelias (`index::search::Combine`):
   - `search_pelias_parser` and autocomplete: the sum of the text score, the focus, the popularity and the population.
   - Fallback query and `address_search_using_ids`: the text score multiplied by the focus function.
