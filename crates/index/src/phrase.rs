@@ -602,6 +602,16 @@ mod tests {
     }
 
     #[test]
+    fn field_length_without_synonyms() {
+        let (index, f) = index();
+        let searcher = index.reader().unwrap().searcher();
+        let norms = searcher.segment_reader(0).get_fieldnorms_reader(f).unwrap();
+        let d = DOCS.iter().position(|d| *d == "st|sankt a st|sankt").unwrap() as DocId;
+        // 5 tokens on 3 positions: `vendor/tantivy/PATCH.md`.
+        assert_eq!(norms.fieldnorm(d), 3);
+    }
+
+    #[test]
     fn exact_score_as_tantivy() {
         let (index, f) = index();
         let searcher = index.reader().unwrap().searcher();
