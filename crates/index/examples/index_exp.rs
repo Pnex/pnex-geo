@@ -34,11 +34,13 @@ fn percentiles(mut t: Vec<Duration>) -> String {
 }
 
 /// `n` Places spread over the two Partitions.
+/// `LIMIT` as in `index_places`.
 fn sample(places: &Path, n: u64, mut f: impl FnMut(&model::Place)) {
+    let limit: u64 = std::env::var("LIMIT").ok().map_or(u64::MAX, |s| s.parse().expect("LIMIT is a number"));
     for (family, _) in PARTITIONS {
         let mut i = 0u64;
         places::read(&places::file(places, family), family, |p| {
-            if i.is_multiple_of(n) {
+            if i < limit && i.is_multiple_of(n) {
                 f(&p);
             }
             i += 1;
@@ -196,6 +198,49 @@ fn place(dir: &Path, places: &Path) {
     println!("16 threads: {:.0} lookups/s ({n} lookups)", n as f64 / t.elapsed().as_secs_f64());
 }
 
+/// The time of each step of `place::stored` with `e4` or `e4r`.
+fn parts(dir: &Path, places: &Path) {
+    let mut gids = Vec::new();
+    sample(places, 3000, |p| gids.push(p.gid.to_string()));
+    let searchers = open(dir);
+    let s = &searchers[1];
+    let schema = s.schema();
+    let gid = s.schema().get_field("gid").unwrap();
+    let mut t = [Duration::ZERO; 5];
+    let mut n = 0;
+    for g in gids.iter().filter(|g| !g.starts_with("openstreetmap")) {
+        let a = Instant::now();
+        let q = TermQuery::new(Term::from_field_text(gid, g), IndexRecordOption::Basic);
+        let Some((_, addr)) = s.search(&q, &TopDocs::with_limit(1).order_by_score()).unwrap().into_iter().next() else { continue };
+        let b = Instant::now();
+        let column = s.segment_reader(addr.segment_ord).fast_fields().u64("doc_ref").unwrap();
+        let c = Instant::now();
+        let r = column.first(addr.doc_id).unwrap();
+        let d = Instant::now();
+        let (file, _) = index::exp::docs(s, addr.segment_ord).unwrap();
+        let e = Instant::now();
+        std::hint::black_box(index::exp::read(&file, r));
+        let f = Instant::now();
+        for (k, (x, y)) in [(a, b), (b, c), (c, d), (d, e), (e, f)].into_iter().enumerate() {
+            t[k] += y - x;
+        }
+        n += 1;
+        let _ = &schema;
+    }
+    for (k, s) in searchers.iter().enumerate() {
+        let r = s.segment_reader(0);
+        let t = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box((r.fast_fields().f64("lat").unwrap(), r.fast_fields().f64("lon").unwrap()));
+        }
+        println!("Partition {k}: open of the `lat` and `lon` columns (as `reverse::nearby` does per query): {:.0} µs", t.elapsed().as_secs_f64() * 1e4);
+    }
+    let names = ["gid query", "fast field open", "doc_ref value", "docs.bin mmap", "decode"];
+    for (k, name) in names.iter().enumerate() {
+        println!("{name}: {:.1} µs", t[k].as_secs_f64() * 1e6 / n as f64);
+    }
+}
+
 fn order(dir: &Path) {
     for ((_, p), s) in PARTITIONS.iter().zip(open(dir)) {
         let (mut prev, mut breaks, mut docs) = (u64::MAX, 0u64, 0u64);
@@ -223,6 +268,7 @@ fn main() {
         "prefix" => prefix(dir, Path::new(&args[3])),
         "place" => place(dir, Path::new(&args[3])),
         "order" => order(dir),
+        "parts" => parts(dir, Path::new(&args[3])),
         _ => panic!("see usage"),
     }
 }

@@ -19,9 +19,9 @@ pub fn lookup(searcher: &Searcher, schema: &Schema, gid: &str) -> tantivy::Resul
 
 /// The stored Place of one document.
 pub fn stored(searcher: &Searcher, schema: &Schema, address: tantivy::DocAddress) -> tantivy::Result<Value> {
-    if let Ok(column) = searcher.segment_reader(address.segment_ord).fast_fields().u64("doc_ref") {
+    if schema.get_field("doc_ref").is_ok() {
         // `exp` `e4`, `e4r`: the Place is in `docs.bin`, next to the Index files.
-        let file = crate::exp::docs(searcher, address.segment_ord)?;
+        let (file, column) = crate::exp::docs(searcher, address.segment_ord)?;
         return Ok(crate::exp::read(&file, column.first(address.doc_id).expect("doc_ref")));
     }
     let doc: TantivyDocument = searcher.doc(address)?;

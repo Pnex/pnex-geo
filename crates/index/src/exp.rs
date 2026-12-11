@@ -185,19 +185,21 @@ impl DocsWriter {
     }
 }
 
-/// The mmap of `docs.bin`, opened one time per segment: tantivy keeps only weak references to its mmaps,
-/// so a new `open_read` per lookup maps the file again.
-pub fn docs(searcher: &tantivy::Searcher, segment_ord: u32) -> tantivy::Result<tantivy::directory::OwnedBytes> {
+/// The mmap of `docs.bin` and the `doc_ref` column, opened one time per segment. tantivy keeps only weak
+/// references to its mmaps, and the open of a column reads its block headers: 0.5 ms on the Belgian `open`.
+pub type Docs = (tantivy::directory::OwnedBytes, tantivy::columnar::Column<u64>);
+
+pub fn docs(searcher: &tantivy::Searcher, segment_ord: u32) -> tantivy::Result<Docs> {
     use tantivy::Directory as _;
-    static OPEN: OnceLock<std::sync::RwLock<std::collections::HashMap<tantivy::index::SegmentId, tantivy::directory::OwnedBytes>>> = OnceLock::new();
+    static OPEN: OnceLock<std::sync::RwLock<std::collections::HashMap<tantivy::index::SegmentId, Docs>>> = OnceLock::new();
     let open = OPEN.get_or_init(Default::default);
-    let id = searcher.segment_reader(segment_ord).segment_id();
-    if let Some(b) = open.read().unwrap().get(&id) {
-        return Ok(b.clone());
+    let segment = searcher.segment_reader(segment_ord);
+    if let Some(d) = open.read().unwrap().get(&segment.segment_id()) {
+        return Ok(d.clone());
     }
-    let b = searcher.index().directory().open_read(Path::new(DOCS))?.read_bytes()?;
-    open.write().unwrap().insert(id, b.clone());
-    Ok(b)
+    let d = (searcher.index().directory().open_read(Path::new(DOCS))?.read_bytes()?, segment.fast_fields().u64("doc_ref")?);
+    open.write().unwrap().insert(segment.segment_id(), d.clone());
+    Ok(d)
 }
 
 /// Reads the Place of `doc_ref` from `docs.bin`. `file` is the whole file (mmap).

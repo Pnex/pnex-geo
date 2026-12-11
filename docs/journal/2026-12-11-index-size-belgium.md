@@ -79,8 +79,8 @@ Size in MiB, `odbl` + `open`. The `/v1/place` latency is the p50 on one thread. 
 | E2 | 869 | 1,713 | 2,582 | −30 % | 395 s | 4.7 GiB | 30 µs | 254,000 |
 | E3z | 1,208 | 2,100 | 3,309 | −10 % | 398 s | 5.1 GiB | 41 µs | 204,000 |
 | E3 | 1,164 | 2,020 | 3,185 | −14 % | 324 s | 5.0 GiB | 36 µs | 192,000 |
-| E4 | 1,130 | 1,974 | 3,103 | −16 % | 328 s | 4.6 GiB | pending | pending |
-| E4r | 4,583 | 8,030 | 12,613 | +241 % | 493 s | 4.6 GiB | pending | pending |
+| E4 | 1,130 | 1,974 | 3,103 | −16 % | 328 s | 4.6 GiB | 33 µs | 218,000 |
+| E4r | 4,583 | 8,030 | 12,613 | +241 % | 493 s | 4.6 GiB | see below | see below |
 | E5 | 1,324 | 2,366 | 3,690 | 0 % | 462 s | 5.3 GiB | 25 µs | 266,000 |
 | E6 | 1,236 | 2,204 | 3,440 | −7 % | 425 s | 5.1 GiB | 21 µs | 238,000 |
 | C1 | 1,061 | 1,863 | 2,923 | −21 % | 366 s | 4.8 GiB | 48 µs | 183,000 |
@@ -95,7 +95,15 @@ Notes on the results:
 - E5: tantivy 0.27 still has `sort_by_field`. After the merge into one segment, the doc ids are in `rank` order: 0 breaks, against 148,245 in E0. The size does not change.
 - E6: −255 MiB. The fieldnorms of `parent_<pt>` and of the empty placetypes stay.
 - The open time of the two Partitions plus one lookup is 1 to 40 ms, with the page cache warm. This measure does not show a cold start.
-- The `/v1/place` latency of E4 and E4r is pending: the first measure opened `docs.bin` again at each lookup.
+- E4 and E4r read the `doc_ref` fast field. The open of this column takes 0.5 ms on the full `open` Partition, so the read keeps it open per segment. The open of `lat` and `lon` takes 2 µs: `/v1/reverse` does not have this cost.
+- The disk had no space for a second full E4r. Thus E4 and E4r were compared on the first 2,000,000 Places of each Partition:
+
+| Name | `docs.bin` | `/v1/place` p50 | p95 | per second, 16 threads | decode of one Place |
+|---|---|---|---|---|---|
+| E4 | 176 MiB | 33 µs | 40 µs | 252,000 | 33 µs |
+| E4r | 3,000 MiB | 18 µs | 20 µs | 394,000 | 17 µs |
+
+- E4r gives 56 % more `/v1/place` requests per second, for 17 times the disk space of `docs.bin`. Most of the 17 µs is the build of the output JSON, not the read of the record.
 - C2 gives 113,000 lookups per second because the load average went up to 15 during that measure.
 
 ### Prefix queries
@@ -127,7 +135,7 @@ When the doc ids are in `rank` order, the first 10 matches of a query are the 10
 | E3z | 4,256 / 4,256 | 300 / 300 | 228, 238, 270 / 276 |
 | E3 | 4,256 / 4,256 | 300 / 300 | 227, 235, 273 / 276 |
 | E4 | 4,256 / 4,256 | 300 / 300 | 227, 236, 274 / 276 |
-| E4r | 4,256 / 4,256 | 300 / 300 | 227, 235, 272 / 276 |
+| E4r | 4,256 / 4,256 | 300 / 300 | 228, 239, 271 / 276 |
 | E5 | 4,256 / 4,256 | 300 / 300 | 223, 238, 273 / 276 |
 | E6 | 4,256 / 4,256 | 300 / 300 | 226, 237, 273 / 276 |
 | C1 | 4,256 / 4,256 | 300 / 300 | 224, 234, 274 / 276 |

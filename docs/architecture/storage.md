@@ -228,4 +228,4 @@ GEO_ARTIFACT=file:///srv/geo-2026-W49.tar geo run
 - Check that `foyer` uses the async API in the blocking threads without a deadlock. If not, use `moka` for the Memory tier and a simple file Disk tier.
 - Choose the S3 provider for the public Bucket and the cost of the egress. This is the user's choice.
 - `doc` out of the Index (journal `2026-12-11-index-size-belgium.md`): `docs.bin` with postcard records in zstd blocks is 615 MiB for Belgium, and the Index is 16 % smaller in all. The file can have its own Cache policy. The user must choose if the Artifact keeps `doc` in the Index or in a separate Component.
-- Zero-copy reads with rkyv and mmap: with no compression, `docs.bin` is 10.1 GiB for Belgium, 16 times the zstd file. Use rkyv only for small read-only structures, not for the Places.
+- Zero-copy reads with rkyv and mmap: with no compression, `docs.bin` is 10.1 GiB for Belgium, 16 times the zstd file. In exchange, `/v1/place` gives 56 % more requests per second. The user must choose between the disk space and this throughput.
