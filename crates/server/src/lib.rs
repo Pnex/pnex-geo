@@ -28,7 +28,7 @@ pub struct Data {
     pub types: TypeMapping,
     /// The Admin areas of the coarse reverse (`pelias/pip-service`).
     pub admin: admin::AdminIndex,
-    /// The names of the Admin areas in all the languages, after `peliasQuery`, to their placetype and WOF id.
+    /// The names and abbreviations of the Admin areas in all the languages, after `peliasQuery`, to their placetype and WOF id.
     pub admin_names: HashMap<String, Vec<(String, i64)>>,
 }
 
@@ -44,7 +44,8 @@ impl Data {
         let types = TypeMapping::discover(&searchers)?;
         let mut admin_names: HashMap<String, Vec<(String, i64)>> = HashMap::new();
         for a in admin.areas() {
-            let names = std::iter::once(&a.name).chain(translations.get(&a.id).into_iter().flat_map(|t| t.values()));
+            // The abbreviation too: Pelias matches `parent.<placetype>_a` (`BEL`, `BU`).
+            let names = std::iter::once(&a.name).chain(&a.abbr).chain(translations.get(&a.id).into_iter().flat_map(|t| t.values()));
             for n in names {
                 let v = admin_names.entry(search::key(n)).or_default();
                 if !v.iter().any(|x| x.1 == a.id) {
@@ -443,17 +444,28 @@ const STRUCTURED: [(&str, &str); 9] = [
     ("country", "country"),
 ];
 
-/// The placetypes that each structured Admin parameter matches.
-fn structured_placetypes(param: &str) -> &'static [&'static str] {
-    match param {
-        "neighbourhood" => &["neighbourhood", "macrohood"],
-        "borough" => &["borough"],
-        "locality" => &["locality", "localadmin"],
-        "county" => &["county", "macrocounty"],
-        "region" => &["region", "macroregion"],
-        "country" => &["country", "dependency"],
-        _ => &[],
+/// `controller/structured_libpostal.js`: libpostal finds the house number (or a `postcode`) and the unit in
+/// `address`; the street is the rest. Without the model, the rules of `search::parse`.
+fn structured_libpostal(address: &str, t: &mut Map<String, Value>) {
+    let parse = postal::parse(address).unwrap_or_else(|| {
+        let p = search::parse(address);
+        p.housenumber.map(|h| vec![("house_number".to_owned(), h)]).unwrap_or_default()
+    });
+    let find = |l: &str| parse.iter().find(|(k, _)| k == l).map(|(_, v)| v.clone());
+    let remove = |s: &str, part: &str| {
+        let i = s.to_lowercase().find(&part.to_lowercase());
+        i.map_or(s.to_owned(), |i| format!("{}{}", &s[..i], &s[i + part.len()..])).trim().to_owned()
+    };
+    let mut street = address.to_owned();
+    if let Some(h) = find("house_number").or_else(|| find("postcode")) {
+        street = remove(&street, &h);
+        t.insert("housenumber".into(), json!(h));
+        if let Some(u) = find("unit") {
+            street = remove(&street, &u);
+            t.insert("unit".into(), json!(u));
+        }
     }
+    t.insert("street".into(), json!(street));
 }
 
 /// The `/v1/search/structured` chain, simplified as `/v1/search`. The search sanitizers check the common
@@ -482,88 +494,18 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
     }
     let mut features = Vec::new();
     if s.errors.is_empty() {
-        let get = |k: &str| fields.iter().find(|f| f.0 == k).map(|f| f.1.clone());
-        let mut parsed = match (get("venue"), get("address")) {
-            (_, Some(a)) => search::parse(&a),
-            (Some(v), None) => search::parse(&v.replace(',', " ")),
-            (None, None) => search::Parsed::default(),
-        };
-        parsed.postcode = get("postalcode");
-        // `structured_libpostal`: the house number and the street of `address` go to `parsed_text`.
-        if let (Some(h), Some(st), Some(Value::Object(t))) = (&parsed.housenumber, &parsed.street, s.clean.get_mut("parsed_text")) {
-            t.insert("housenumber".into(), json!(h));
-            t.insert("street".into(), json!(st));
+        let mut t = s.clean.get("parsed_text").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(address) = t.remove("address").and_then(|v| v.as_str().map(String::from)) {
+            structured_libpostal(&address, &mut t);
         }
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
-        // With no venue and no address, the result is the most specific Admin area (`trimByGranularityStructured`).
-        let layers: Vec<String> = if parsed.name.is_empty() {
-            fields.iter().find_map(|f| Some(structured_placetypes(f.0)).filter(|l| !l.is_empty())).unwrap_or(&[]).iter().map(|l| l.to_string()).collect()
-        } else {
-            Vec::new()
-        };
-        let hits = search::places(&data, &s.clean, &geo, |schema| {
-            use analysis::Analyzer;
-            use index::search as iq;
-            let mut scoring = Vec::new();
-            let mut admin_should = Vec::new();
-            let mut filters = search::filters(&data, schema, &s.clean);
-            if !parsed.name.is_empty() {
-                let Some(q) = text_query(&data, schema, &Map::new(), &parsed) else { return None };
-                scoring.push(Some(q));
-            }
-            for (param, value) in &fields {
-                let pts = structured_placetypes(param);
-                if pts.is_empty() {
-                    continue;
-                }
-                let code = *param == "country" && (2..=3).contains(&value.len());
-                let ids: Vec<String> = data
-                    .admin
-                    .areas()
-                    .iter()
-                    .filter(|a| code && a.placetype == "country" && a.abbr.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(value)))
-                    .map(|a| a.id.to_string())
-                    .collect();
-                if !ids.is_empty() {
-                    filters.push(index::reverse::parent_country(schema, &ids));
-                    continue;
-                }
-                let mut any: Vec<_> = pts.iter().filter_map(|pt| iq::phrase(schema, &format!("parent_{pt}"), Analyzer::Admin, value, 0, 1.0)).collect();
-                any.extend(search::admin_ids(&data, schema, value, 5.0));
-                if parsed.name.is_empty() && pts.iter().any(|pt| layers.iter().any(|l| l == pt)) {
-                    // The Admin area itself: its name.
-                    any.extend(iq::phrase(schema, "phrase_default", Analyzer::Query, value, 0, 1.0));
-                }
-                // With an address or a venue, the Admin areas add to the score (see `text_query`).
-                if parsed.name.is_empty() {
-                    scoring.push(iq::any(any));
-                } else {
-                    admin_should.extend(iq::any(any));
-                }
-            }
-            if !layers.is_empty() {
-                filters.push(iq::terms(schema, "layer", &layers)?);
-            }
-            let mut should = admin_should;
-            should.extend(
-                parsed
-                    .postcode
-                    .iter()
-                    .flat_map(|z| [iq::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), iq::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
-                    .flatten(),
-            );
-            if scoring.is_empty() {
-                // Only a postcode or a country code: the filters and the optional clauses.
-                scoring.push(Some(Box::new(index::tantivy::query::AllQuery)));
-            }
-            search::query(scoring, should, filters)
-        });
+        let hits = fallback::structured_places(&data, &s.clean, &t, &geo);
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
-        let parsed_text = s.clean.get("parsed_text").and_then(Value::as_object).cloned();
         features = search::features(&data, &s.clean, &places, |_, f| {
-            let c = search::fallback_confidence(parsed_text.as_ref(), f["properties"]["layer"].as_str().unwrap_or(""));
+            let c = search::fallback_confidence(Some(&t), f["properties"]["layer"].as_str().unwrap_or(""));
             f["properties"]["confidence"] = index::place::js_numbers(&json!(c));
         });
+        s.clean.insert("parsed_text".into(), Value::Object(t));
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
 }

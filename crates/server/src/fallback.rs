@@ -43,8 +43,36 @@ pub fn admin_only(t: &Map<String, Value>) -> bool {
 
 /// The Places of the most granular layer that matches. `None` if no clause matches.
 pub fn places(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>, geo: &Geo) -> Option<Vec<(f32, Value)>> {
-    LAYERS.iter().find_map(|layer| {
-        let hits = search::places(data, clean, geo, |schema| clause(data, schema, clean, t, layer));
+    let levels: Vec<Vec<&str>> = LAYERS.iter().map(|l| vec![*l]).collect();
+    cascade(data, clean, t, geo, &levels)
+}
+
+/// `StructuredFallbackQuery` with `trimByGranularityStructured`: its layer order, a house number without a street,
+/// and `locality` also as a `borough` when the request has no borough.
+pub fn structured_places(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>, geo: &Geo) -> Vec<(f32, Value)> {
+    let city = if t.contains_key("borough") { vec!["borough", "locality"] } else { vec!["borough", "locality", "locality_as_borough"] };
+    let levels = vec![
+        vec!["venue"],
+        vec!["address", "housenumber"],
+        vec!["street"],
+        vec!["postalcode_structured"],
+        vec!["neighbourhood"],
+        city,
+        vec!["localadmin"],
+        vec!["county"],
+        vec!["macrocounty"],
+        vec!["region"],
+        vec!["macroregion"],
+        vec!["country"],
+        vec!["dependency"],
+    ];
+    cascade(data, clean, t, geo, &levels).unwrap_or_default()
+}
+
+/// The first level whose clauses (one query) give results.
+fn cascade(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>, geo: &Geo, levels: &[Vec<&str>]) -> Option<Vec<(f32, Value)>> {
+    levels.iter().find_map(|level| {
+        let hits = search::places(data, clean, geo, |schema| q::any(level.iter().filter_map(|l| clause(data, schema, clean, t, l)).collect()));
         (!hits.is_empty()).then_some(hits)
     })
 }
@@ -126,13 +154,26 @@ fn clause(data: &Data, schema: &Schema, clean: &Map<String, Value>, t: &Map<Stri
             should.extend(phrase("phrase_default", Analyzer::Query, get("housenumber")?, 0));
             0
         }
+        "housenumber" if get("street").is_none() => {
+            must.push(phrase("address_number", Analyzer::Housenumber, get("housenumber")?, 0));
+            0
+        }
         "street" => {
             must.push(phrase("address_street", Analyzer::Query, get("street")?, 4));
             0
         }
-        "postalcode" => {
-            must.push(phrase("parent_postalcode", Analyzer::Admin, get("postalcode")?, 0));
+        "postalcode" | "postalcode_structured" => {
+            let z = get("postalcode")?;
+            let mut any: Vec<_> = phrase("parent_postalcode", Analyzer::Admin, z, 0).into_iter().collect();
+            if layer == "postalcode_structured" {
+                any.extend(phrase("address_zip", Analyzer::Zip, z, 0));
+            }
+            must.push(q::any(any));
             2
+        }
+        "locality_as_borough" => {
+            must.push(admin(data, schema, get("city")?, &["borough"]));
+            3
         }
         _ => {
             let i = SECONDARY.iter().position(|(_, pts)| pts.contains(&layer))?;
@@ -140,7 +181,7 @@ fn clause(data: &Data, schema: &Schema, clean: &Map<String, Value>, t: &Map<Stri
             i + 1
         }
     };
-    if matches!(layer, "address" | "street")
+    if matches!(layer, "address" | "street" | "housenumber")
         && let Some(z) = get("postalcode")
     {
         should.extend(phrase("address_zip", Analyzer::Zip, z, 0));
@@ -151,16 +192,23 @@ fn clause(data: &Data, schema: &Schema, clean: &Map<String, Value>, t: &Map<Stri
         }
     }
     let mut filters = search::filters(data, schema, clean);
+    let layer = match layer {
+        "housenumber" => "address",
+        "postalcode_structured" => "postalcode",
+        "locality_as_borough" => "borough",
+        l => l,
+    };
     filters.push(q::terms(schema, "layer", &[layer.to_owned()])?);
     search::query(must, should, filters)
 }
 
-/// A phrase on `parent_<placetype>` for one of `pts`, or one of the Admin areas with this name in any language.
+/// A phrase on `parent_<placetype>` for one of `pts`, or `parent_<placetype>_a` (`addSecondary` and `addPrimary`).
+/// The index has no `_a` field: the ids of the Admin areas with this abbreviation replace it.
 fn admin(data: &Data, schema: &Schema, value: &str, pts: &[&str]) -> Option<Box<dyn Query>> {
     let mut any: Vec<Box<dyn Query>> = pts.iter().filter_map(|pt| q::phrase(schema, &format!("parent_{pt}"), Analyzer::Admin, value, 0, 1.0)).collect();
-    for (pt, id) in data.admin_names.get(&search::key(value)).into_iter().flatten() {
-        if pts.contains(&pt.as_str()) {
-            any.extend(q::terms(schema, &format!("parent_{pt}_id"), &[id.to_string()]));
+    for a in data.admin.areas() {
+        if pts.contains(&a.placetype.as_str()) && a.abbr.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(value.trim())) {
+            any.extend(q::terms(schema, &format!("parent_{}_id", a.placetype), &[a.id.to_string()]));
         }
     }
     q::any(any)
