@@ -63,12 +63,15 @@ PNeX Pelias is part of the PNeX vision. Your sources, your server, your data: a 
 | | Pelias | PNeX Pelias | Gain |
 |---|---|---|---|
 | Open data → searchable index | 36 min 22 s | 6 min 48 s (ingest 150 s + index 258 s) | ×5.3 |
-| `/v1/place` under load (16 users) | 1,578 req/s, p95 14.5 ms | 37,972 req/s, p95 0.95 ms | ×24 |
-| `/v1/reverse` under load (16 users) | 221 req/s, p95 113 ms | 1,950 req/s, p95 13.3 ms | ×8.8 |
-| Memory at idle | 4.4 GiB (6 containers) | 46 MiB (1 process) | ×95 less |
-| Memory under load | 4.6 GiB | 1.9 GiB, mostly index pages in the OS cache | ×2.4 less |
-| Index size | 3.0 GiB (Elasticsearch) | 3.6 GiB (tantivy) | — |
-| Server start | — | 0.9 s | — |
+| `/v1/search` under load (16 users) | 79 req/s, p95 669 ms | 886 req/s, p95 43.5 ms | ×11 |
+| `/v1/autocomplete` under load (16 users) | 191 req/s, p95 151 ms | 1,130 req/s, p95 33.6 ms | ×5.9 |
+| `/v1/search/structured` under load (16 users) | 183 req/s, p95 266 ms | 1,432 req/s, p95 18.9 ms | ×7.8 |
+| `/v1/place` under load (16 users) | 1,000 req/s, p95 19.8 ms | 24,303 req/s, p95 1.4 ms | ×24 |
+| `/v1/reverse` under load (16 users) | 145 req/s, p95 194 ms | 1,114 req/s, p95 26.5 ms | ×7.7 |
+| Memory at idle | 4.4 GiB (6 containers) | 1.9 GiB (1 process), mostly the libpostal model | ×2.3 less |
+| Memory under load | 4.7 GiB | 4.0 GiB, with the index pages in the OS cache | — |
+| Index size | 3.0 GiB (Elasticsearch) | 2.9 GiB (tantivy) | — |
+| Server start | — | 2.6 s, then 15 s more for the libpostal model | — |
 
 #### Parity with Pelias
 
@@ -81,14 +84,21 @@ We compare each route with a running Pelias on the same data. The goal is the sa
 | `/v1/place` | 4,256 / 4,256 Features the same |
 | `/v1/reverse` | 226 / 276 responses the same, 238 if we ignore the order of ties. All 65 coarse requests are the same. |
 | `/v1/search` sanitizers | 57 / 60 the same |
+| Address parser (port of `pelias/parser`) | 5,518 / 5,518 texts give the same solutions |
+| Placeholder (port of `pelias/placeholder`) | 8,686 / 8,686 texts give the same JSON |
+| `/v1/search`: first result | 200 / 200 the same label, 194 / 200 the same 10 first labels |
+| `/v1/autocomplete`: first result | 200 / 200 the same label, 199 / 200 the same 10 first labels |
+| `/v1/search/structured`: first result | 190 / 190 the same label, 189 / 190 the same 10 first labels |
+| `/v1/search` on 300 other forms of text | 299 / 300 the same label |
 
-The other `/v1/reverse` responses differ only on ties. Two places are at the same distance, and Elasticsearch orders them by an internal number.
+The other `/v1/reverse` responses differ only on ties. Two places are at the same distance, and Elasticsearch orders them by an internal number. The text routes differ on ties too, and on the interpolation of Pelias, which comes later. There, a street becomes an address with the house number of the text.
 
 The details are in [`docs/journal/`](docs/journal/).
 
 #### What works today
 
-- `/v1/place` and `/v1/reverse`, with the coarse reverse, `lang` and `Accept-Language`.
+- All the routes of the Pelias API: `/v1/search`, `/v1/autocomplete`, `/v1/search/structured`, `/v1/place`, `/v1/reverse` and `/v1/nearby`, with `lang` and `Accept-Language`.
+- libpostal, the address parser of Pelias and Placeholder, in the same process.
 - The Build of Belgium: ingest of all the sources, then the index.
 
 - A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, a page that compares two servers and the API reference. See [`docs/architecture/ui.md`](docs/architecture/ui.md).
@@ -110,7 +120,7 @@ The API page shows each route and gives the JSON file:
 
 <p align="center"><img src="assets/ui-api.jpg" alt="The API page: the routes /v1/place and /v1/reverse with their parameters, and the download button" width="800"></p>
 
-Not yet: `/v1/search`, `/v1/autocomplete` and `/v1/search/structured`. They need the address parser. See the [roadmap](docs/architecture/roadmap.md).
+Not yet: the index read from S3 with the Cache, and the interpolation of house numbers. See the [roadmap](docs/architecture/roadmap.md).
 
 ## PNeX Valhalla
 
