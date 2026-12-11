@@ -2,10 +2,9 @@
 //! `INDEX_EXP` lists the active ones, comma-separated. Set the same value for the Build and for the reads.
 //! - `e1`: edge n-gram fields without freqs and positions.
 //! - `e2`: no edge n-gram fields.
-//! - `e3z`: docstore zstd. `e3`: `doc` in postcard, docstore zstd.
 //! - `e4`: `doc` out of tantivy, postcard records in zstd blocks (`docs.bin`). `e4r`: same, rkyv records, no compression.
-//! - `e5`: doc ids sorted by `rank` (popularity, then population), descending.
-//! - `e6`: no fieldnorms on the raw fields (`gid`, `parent_*_id`, `layer`, `source`, `category`, `cell`).
+//! The experiments `e3` (postcard, docstore zstd), `e5` (sort by `rank`) and `e6` (no fieldnorms on the raw fields)
+//! are the default since D51.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -95,13 +94,13 @@ impl Bin {
     }
 }
 
-/// The stored bytes of the `doc` field: JSON, or postcard with `e3`.
+/// The stored bytes of the `doc` field: postcard (D51).
 pub fn encode(b: &Bin) -> Vec<u8> {
-    if on("e3") { postcard::to_allocvec(b).expect("postcard of a Place") } else { serde_json::to_vec(&b.json()).expect("JSON of a Place") }
+    postcard::to_allocvec(b).expect("postcard of a Place")
 }
 
 pub fn decode(bytes: &[u8]) -> Value {
-    if on("e3") { postcard::from_bytes::<Bin>(bytes).expect("postcard Place").json() } else { serde_json::from_slice(bytes).expect("stored JSON") }
+    postcard::from_bytes::<Bin>(bytes).expect("postcard Place").json()
 }
 
 pub const DOCS: &str = "docs.bin";

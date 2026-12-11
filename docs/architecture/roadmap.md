@@ -54,4 +54,4 @@ flowchart LR
 - Overture addresses next to OA, or in place of OA.
 - Road classes of the Road index, and the test set of real Traces.
 - Name of the binary.
-- Index size: default experiments, edge n-grams or prefix on the term dictionary, `doc` inside or outside the Index (`run.md` §7, `storage.md` §7).
+- Index size: edge n-grams or prefix on the term dictionary, `doc` inside or outside the Index (`run.md` §7, `storage.md` §7).

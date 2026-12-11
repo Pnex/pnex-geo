@@ -185,6 +185,7 @@ stateDiagram-v2
 - **D37 Road reverse as an extension of `/v1/reverse`.** New optional parameters (`trace`, `heading`, `speed`). Without them, `/v1/reverse` stays the Pelias reverse (D33). Map matching in Rust in the `roads` crate: distance and bearing score for 2 or 3 points, Viterbi for more.
 - **D38 Data in final form, no build at start.** The Build writes each Component ready to read: Index, FlatGeobuf admin polygons with their packed R-tree, `fst` of the Coarse geocoder. The FlatGeobuf R-tree also works with Range reads, so the admin polygons can stay on S3 behind the Cache. This corrects the long start of pip-service.
 - **D39 Readiness per Component.** The HTTP port opens first. Each route waits only for its own Components. A slow Component does not block the others.
+- **D51 Compact Index storage.** The `doc` field is in postcard with the docstore in zstd. The doc ids follow `rank` (popularity, then population). The raw fields have no fieldnorms. The edge n-grams stay. Result on Belgium: −21 %, same parity (journal `2026-12-11-index-size-belgium.md`).
 
 ## 6. Interfaces
 
@@ -231,7 +232,7 @@ A road result has more properties: `road_ref road_class direction junction_befor
 
 | Field | Index Analyzer | Search Analyzer | Use |
 |---|---|---|---|
-| `gid` | raw | — | `/v1/place`, unique key |
+| `gid` | raw, no fieldnorms | — | `/v1/place`, unique key |
 | `name_<lang>` | `peliasIndexOneEdgeGram` | `peliasQuery` | autocomplete |
 | `phrase_<lang>` | `peliasPhrase` | `peliasQuery` | search |
 | `address_number` | `peliasHousenumber` | same | |
@@ -239,12 +240,13 @@ A road result has more properties: `road_ref road_class direction junction_befor
 | `address_zip`, `address_unit` | `peliasZip`, `peliasUnit` | same | |
 | `parent_<placetype>` | `peliasAdmin` | same | admin match |
 | `parent_<placetype>_ngram` | `peliasIndexOneEdgeGram` | `peliasAdmin` | autocomplete |
-| `parent_<placetype>_id` | raw | — | `boundary.gid`, coarse ids filter |
-| `cell` | raw u64, multi-value | — | geo filters, reverse |
+| `parent_<placetype>_id` | raw, no fieldnorms | — | `boundary.gid`, coarse ids filter |
+| `cell` | raw u64, multi-value, no fieldnorms | — | geo filters, reverse |
 | `lat`, `lon` | f64 Fast field | — | distance |
 | `popularity`, `population` | u64 Fast field | — | Score |
-| `layer`, `source`, `category` | raw Fast field | — | filters |
-| `doc` | stored bytes | — | the full Place for the output |
+| `rank` | u64 Fast field: `popularity << 32 \| population` | — | doc id order (D51) |
+| `layer`, `source`, `category` | raw Fast field, no fieldnorms | — | filters |
+| `doc` | stored bytes, postcard, docstore zstd | — | the full Place for the output |
 
 `<lang>` is a fixed list: `default` plus the languages of the Build configuration.
 
@@ -268,9 +270,8 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Interpolation size: Pelias uses about 176 GB for the planet, and its temporary files filled the production disk (analysis journal §7). Measure our size on France. Do not copy the address points into a second store: the address Places are already in the Index.
 - Road reverse: collect a test set of real Traces (motorway next to a service road, interchange, tunnel, bridge over a street). The user has field cases from Pelias in production.
 - Road reverse: which road classes go in the Road index (`motorway`, `trunk`, `primary` at least) and the size of the index for the planet.
-- Index size, Belgium (journal `2026-12-11-index-size-belgium.md`): the store is 35 % of the Index, the edge n-grams 30 % and the fieldnorms 19 %. Each change below keeps the `/v1/place` and `/v1/reverse` parity.
-  - `doc` in postcard with docstore zstd (`e3`): −14 %. No fieldnorms on the raw fields (`e6`): −7 %. Together with the sort of `e5`: −21 %. The user must choose if they become the default.
+- Index size, Belgium (journal `2026-12-11-index-size-belgium.md`): the store is 35 % of the Index, the edge n-grams 30 % and the fieldnorms 19 %. D51 takes the changes with no cost.
   - Without the edge n-grams (`e2`): −30 %, but a prefix query on the term dictionary is 57 times slower at p50 and 137 times at p95. The user must choose between the two. Measure the autocomplete parity of each option after the port of autocomplete.
-  - Doc ids sorted by `rank` (`e5`): same size. An early stop is possible only for an order by importance, not for the Pelias order.
+  - The sorted doc ids (D51) permit an early stop only for an order by importance, not for the Pelias order.
   - Each indexed field costs one byte per document in fieldnorms, also with no value. 9 of the 16 placetypes are empty in Belgium. Measure them on the planet.
 - Backlog (not designed): Photon API (`/api`, `/reverse`) on the same Index. Typo pre-filter with 64-bit letter masks. Word bloom filter per Partition. Load shedding (`503` with `Retry-After`, a new request of the same `session` replaces the old one). libpostal loaded only when `/v1/search` is on. Sealed accuracy benchmark against Pelias, Photon and Tachyon.

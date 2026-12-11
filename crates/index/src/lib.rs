@@ -5,7 +5,7 @@ use std::path::Path;
 
 use analysis::Analyzer;
 use model::Place;
-use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions};
+use tantivy::schema::{FAST, Field, IndexRecordOption, STORED, Schema, TextFieldIndexing, TextOptions};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{Index, IndexSettings, IndexSortByField, IndexWriter, Order, TantivyDocument};
 
@@ -78,11 +78,8 @@ fn text(analyzer: Analyzer) -> TextOptions {
     TextOptions::default().set_indexing_options(TextFieldIndexing::default().set_tokenizer(analyzer.name()).set_index_option(record))
 }
 
-/// A raw field (`STRING`). With `exp` `e6`, no fieldnorms: the score never reads a raw field.
+/// A raw field, with no fieldnorms: the score never reads a raw field (D51).
 fn raw() -> TextOptions {
-    if !exp::on("e6") {
-        return STRING;
-    }
     TextOptions::default()
         .set_indexing_options(TextFieldIndexing::default().set_tokenizer("raw").set_index_option(IndexRecordOption::Basic).set_fieldnorms(false))
 }
@@ -120,11 +117,10 @@ pub fn schema(langs: &[&str]) -> Schema {
     } else {
         b.add_bytes_field("doc", STORED);
     }
-    if exp::on("e5") {
-        b.add_u64_field("rank", FAST);
-    }
+    // D51: the doc ids follow `rank`, the most important Place first.
+    b.add_u64_field("rank", FAST);
     // D7: the S2 Cells of the center, one per level of `reverse::LEVELS`.
-    b.add_u64_field("cell", if exp::on("e6") { tantivy::schema::NumericOptions::default().set_indexed() } else { INDEXED.into() });
+    b.add_u64_field("cell", tantivy::schema::NumericOptions::default().set_indexed());
     b.build()
 }
 
@@ -179,26 +175,23 @@ pub fn document(schema: &Schema, place: &Place) -> TantivyDocument {
     if let Ok(doc) = schema.get_field("doc") {
         d.add_bytes(doc, &stored(place));
     }
-    if let Ok(rank) = schema.get_field("rank") {
-        d.add_u64(rank, u64::from(place.popularity) << 32 | u64::from(place.population));
-    }
+    d.add_u64(f("rank"), u64::from(place.popularity) << 32 | u64::from(place.population));
     d
 }
 
-/// The stored form of a Place: JSON with the field names of the Places table (postcard with `exp` `e3`).
+/// The stored form of a Place: postcard (D51). `exp::Bin::json` gives the JSON with the field names of the Places table.
 fn stored(p: &Place) -> Vec<u8> {
     exp::encode(&exp::Bin::new(p))
 }
 
 /// Creates the Index in `dir` and returns its writer. `dir` must be empty.
 pub fn create(dir: &Path, langs: &[&str]) -> tantivy::Result<(Index, IndexWriter)> {
-    let mut settings = IndexSettings::default();
-    if exp::on("e3z") || exp::on("e3") {
-        settings.docstore_compression = tantivy::store::Compressor::Zstd(tantivy::store::ZstdCompressor::default());
-    }
-    if exp::on("e5") {
-        settings.sort_by_field = Some(IndexSortByField { field: "rank".into(), order: Order::Desc });
-    }
+    // D51: docstore zstd, doc ids sorted by `rank`.
+    let settings = IndexSettings {
+        docstore_compression: tantivy::store::Compressor::Zstd(tantivy::store::ZstdCompressor::default()),
+        sort_by_field: Some(IndexSortByField { field: "rank".into(), order: Order::Desc }),
+        ..IndexSettings::default()
+    };
     let index = Index::builder().schema(schema(langs)).settings(settings).create_in_dir(dir)?;
     register(&index);
     // 1 GiB in all, split over the indexing threads of tantivy.
@@ -255,7 +248,7 @@ mod tests {
                 .map(|(_, a)| {
                     let d: TantivyDocument = searcher.doc(a).unwrap();
                     let doc = d.get_first(s.get_field("doc").unwrap()).unwrap().as_bytes().unwrap().to_vec();
-                    serde_json::from_slice::<serde_json::Value>(&doc).unwrap()["gid"].as_str().unwrap().to_owned()
+                    exp::decode(&doc)["gid"].as_str().unwrap().to_owned()
                 })
                 .collect();
             gids.sort();
