@@ -457,6 +457,7 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let hits = match &libpostal_text {
             _ if fallback::geodisambiguation(&s.clean, libpostal_text.as_ref()) => Some(fallback::placeholder_places(&data, &s.clean, &text)),
             Some(t) if fallback::applies(t) => {
+                let geo = index::search::Geo { combine: index::search::Combine::FocusProduct, ..geo.clone() };
                 fallback::with_ids_applies(t).then(|| fallback::with_ids(&data, &s.clean, t, &geo)).flatten().or_else(|| fallback::places(&data, &s.clean, t, &geo))
             }
             _ => None,
@@ -559,7 +560,7 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
         if let Some(address) = t.remove("address").and_then(|v| v.as_str().map(String::from)) {
             structured_libpostal(&address, &mut t);
         }
-        let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
+        let geo = index::search::Geo { combine: index::search::Combine::AvgProduct, ..search::geo(&s.clean, 3.0, 2.0, 50.0) };
         let hits = fallback::structured_places(&data, &s.clean, &t, &geo);
         let mut hits = hits;
         if sorting::admin_only(&hits) {

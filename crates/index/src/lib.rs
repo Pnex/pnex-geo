@@ -261,4 +261,23 @@ mod tests {
         assert_eq!(find("address_number", "12"), ["openstreetmap:venue:1", "openstreetmap:venue:2"]);
         assert_eq!(find("layer", "venue").len(), 2);
     }
+
+    #[test]
+    fn function_score_modes() {
+        use crate::search::{Combine, Geo, Global, top};
+        let index = Index::create_in_ram(schema(&["default"]));
+        register(&index);
+        let s = index.schema();
+        let mut w: IndexWriter = index.writer(15_000_000).unwrap();
+        w.add_document(document(&s, &place("openstreetmap:venue:1", "Grand Café", "Sint-Pieterstraat"))).unwrap();
+        w.commit().unwrap();
+        let searchers = [index.reader().unwrap().searcher()];
+        let q = TermQuery::new(Term::from_field_text(s.get_field("phrase_default").unwrap(), "grand"), IndexRecordOption::WithFreqs);
+        let score = |geo: Geo| top(&searchers[0], &q, &geo, 1, &Global(&searchers)).unwrap()[0].0;
+        let bm25 = score(Geo { population_weight: 2.0, ..Default::default() }) - 3.0 * 2f32.log10();
+        // The Place is on the focus point: the decay is 1. Popularity and population are absent: `missing: 1`.
+        let focus = |combine| Geo { focus: Some((50.85, 4.35, 3.0)), population_weight: 2.0, combine, ..Default::default() };
+        assert!((score(focus(Combine::FocusProduct)) - bm25 * 3.0).abs() < 1e-4);
+        assert!((score(focus(Combine::AvgProduct)) - bm25 * (3.0 + 3.0 * 2f32.log10()) / 6.0).abs() < 1e-4);
+    }
 }

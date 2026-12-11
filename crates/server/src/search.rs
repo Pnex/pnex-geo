@@ -30,7 +30,7 @@ pub fn geo(clean: &Map<String, Value>, focus_weight: f32, population_weight: f32
         (Some(lat), Some(lon)) => Some((lat, lon, focus_weight)),
         _ => None,
     };
-    Geo { rect, circle, focus, population_weight, near_focus_km: None }
+    Geo { rect, circle, focus, population_weight, near_focus_km: None, combine: Default::default() }
 }
 
 /// The hard filters of `pelias-query`: `sources`, `layers`, `categories`, `boundary.country`, `boundary.gid`.

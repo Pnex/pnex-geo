@@ -99,6 +99,21 @@ pub struct Geo {
     pub population_weight: f32,
     /// `focus_point_distance_filter`: the maximum distance in km of an `address` or a `street` from the focus point.
     pub near_focus_km: Option<f64>,
+    /// How the functions join the text score.
+    pub combine: Combine,
+}
+
+/// The `function_score` of the Pelias query.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Combine {
+    /// One `should` clause per function, with `boost_mode: replace`: the sum (`search_pelias_parser`, autocomplete).
+    #[default]
+    Sum,
+    /// `FallbackQuery` and `AddressesUsingIdsQuery`: only the focus function, `boost_mode: multiply`.
+    FocusProduct,
+    /// `StructuredFallbackQuery`: the focus, popularity and population functions, `score_mode: avg` by weight,
+    /// `boost_mode: multiply`, `max_boost: 20`.
+    AvgProduct,
 }
 
 /// Distance in km on a sphere, as Elasticsearch `arc`.
@@ -144,14 +159,27 @@ pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize, stats
             {
                 return f32::NEG_INFINITY;
             }
-            let log1p = |v: u64, w: f32| (w * ((1 + v) as f32).log10()).min(20.0);
-            let mut s = score;
-            s += pop.as_ref().map_or(0.0, |c| log1p(c.get_val(doc), 1.0));
-            s += popu.as_ref().map_or(0.0, |c| log1p(c.get_val(doc), g.population_weight));
-            if let Some((fy, fx, w)) = g.focus {
-                s += w * 0.5f32.powf((km(fy, fx, y, x) / 50.0) as f32);
+            // `field_value_factor` with `missing: 1`: the Index keeps 0 for an absent value.
+            let log1p = |c: &Option<std::sync::Arc<dyn tantivy::columnar::ColumnValues<u64>>>| ((1 + c.as_ref().map_or(0, |c| c.get_val(doc)).max(1)) as f32).log10();
+            let decay = g.focus.map(|(fy, fx, w)| (w, 0.5f32.powf((km(fy, fx, y, x) / 50.0) as f32)));
+            match g.combine {
+                Combine::Sum => {
+                    let mut s = score + log1p(&pop).min(20.0) + (g.population_weight * log1p(&popu)).min(20.0);
+                    if let Some((w, d)) = decay {
+                        s += w * d;
+                    }
+                    s
+                }
+                Combine::FocusProduct => score * decay.map_or(1.0, |(w, d)| w * d),
+                Combine::AvgProduct => {
+                    let (mut sum, mut weights) = (log1p(&pop) + g.population_weight * log1p(&popu), 1.0 + g.population_weight);
+                    if let Some((w, d)) = decay {
+                        sum += w * d;
+                        weights += w;
+                    }
+                    score * (sum / weights).min(20.0)
+                }
             }
-            s
         }
     });
     Ok(searcher.search_with_statistics_provider(query, &collector, stats)?.into_iter().filter(|(s, _)| s.is_finite()).collect())
