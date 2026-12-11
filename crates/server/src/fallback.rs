@@ -50,8 +50,13 @@ pub fn geodisambiguation(clean: &Map<String, Value>, t: Option<&Map<String, Valu
 /// finds in the text: the WOF documents of the Index, with the name, the parents, the population and the popularity
 /// of Placeholder, as the documents of `synthesizeDocs`.
 pub fn placeholder_places(data: &Data, clean: &Map<String, Value>, text: &str) -> Vec<(f32, Value)> {
+    synthesize(data, clean, placeholder(data, clean, text, false))
+}
+
+/// `synthesizeDocs` on the results of Placeholder.
+fn synthesize(data: &Data, clean: &Map<String, Value>, results: Vec<placeholder::SearchResult>) -> Vec<(f32, Value)> {
     let mut out = Vec::new();
-    for r in placeholder(data, clean, text, false) {
+    for r in results {
         let gid = format!("whosonfirst:{}:{}", r.placetype, r.id);
         if let Some(mut p) = data.partitions.iter().find_map(|(reader, schema)| index::place::lookup(&reader.searcher(), schema, &gid).ok().flatten()) {
             // `synthesizeDocs` sets one name, the Placeholder name: the other names must not make two areas duplicates.
@@ -196,8 +201,8 @@ pub fn with_ids(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>,
     const BAND: [&str; 8] = ["neighbourhood", "borough", "locality", "localadmin", "region", "macroregion", "dependency", "country"];
     // `PlaceHolder.js`: with a street, the text is the Admin parts.
     let admin: Vec<&str> = SECONDARY.iter().filter_map(|(k, _)| t.get(*k).and_then(Value::as_str)).collect();
-    let named: Vec<(String, i64)> =
-        if admin.is_empty() { Vec::new() } else { placeholder(data, clean, &admin.join(" "), true).into_iter().map(|r| (r.placetype, r.id)).collect() };
+    let found = if admin.is_empty() { Vec::new() } else { placeholder(data, clean, &admin.join(" "), true) };
+    let named: Vec<(String, i64)> = found.iter().map(|r| (r.placetype.clone(), r.id)).collect();
     let has = |pts: &[&str]| named.iter().any(|(pt, _)| pts.contains(&pt.as_str()));
     // The band of `locality` also takes `macrocounty`. No id: no filter, as Pelias when Placeholder finds nothing.
     let band: Option<Vec<&str>> = if has(&BAND) {
@@ -238,7 +243,11 @@ pub fn with_ids(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>,
         }
         search::query(vec![q::any(clauses)], Vec::new(), filters)
     });
-    let level = ["address", "street"].into_iter().find(|l| hits.iter().any(|(_, p)| crate::dedupe::layer(p) == *l))?;
+    let Some(level) = ["address", "street"].into_iter().find(|l| hits.iter().any(|(_, p)| crate::dedupe::layer(p) == *l)) else {
+        // No address and no street: the Places of `placeholderIdsLookup` stay the response, and the Fallback query
+        // does not execute (`searchFallbackShouldExecute` needs no response data).
+        return (!found.is_empty()).then(|| synthesize(data, clean, found));
+    };
     Some(hits.into_iter().filter(|(_, p)| crate::dedupe::layer(p) == level).collect())
 }
 
