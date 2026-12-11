@@ -353,11 +353,16 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 /// name (edge n-gram) or of an Admin area, with a constant score, and `focus_point_distance_filter`. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let s = sanitize::search(&q, header, &data.types, &[]);
+    let mut s = sanitize::search(&q, header, &data.types, &[]);
     let mut features = Vec::new();
     if s.errors.is_empty() {
-        let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("");
-        let (complete, last) = search::split_tokens(text);
+        // `_text_pelias_parser`, then `_tokenizer`: the complete words and the last word, which can be a prefix.
+        let raw = q.iter().find(|(k, _)| k == "text").map_or("", |(_, v)| v.as_str());
+        let text = sanitize::parser_text(raw);
+        let t = pelias_parser::parsed_text(&text);
+        let (complete, incomplete) = autocomplete_tokens(&s.clean, &text, &t);
+        let admin = t.get("admin").and_then(Value::as_str).unwrap_or("").to_owned();
+        let street = t.contains_key("street");
         let mut geo = search::geo(&s.clean, 15.0, 3.0, 50.0);
         // `focus_point_distance_filter`: a short text finds an address or a street only near the focus point.
         const KM: [f64; 8] = [100.0, 200.0, 400.0, 600.0, 900.0, 1200.0, 1600.0, 2000.0];
@@ -366,30 +371,73 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
             geo.near_focus_km = Some(KM[chars - 1]);
         }
         let places = search::places(&data, &s.clean, &geo, |schema| {
-            // `phrase_first_tokens_only`: the complete words are a phrase of the name.
-            // With a house number and a street (the Parser of Pelias), the address fields in place of the name.
+            use analysis::Analyzer;
+            use index::search as iq;
+            use index::tantivy::query::{ConstScoreQuery, Query};
+            let constant = |q: Option<Box<dyn Query>>| q.map(|q| Box::new(ConstScoreQuery::new(q, 1.0)) as Box<dyn Query>);
+            let ngram_fields = |w: &str| -> Vec<Box<dyn Query>> {
+                let mut v: Vec<Box<dyn Query>> = index::PLACETYPES.iter().filter_map(|pt| iq::match_all(schema, &format!("parent_{pt}_ngram"), Analyzer::Admin, w, 1.0)).collect();
+                v.extend(iq::match_all(schema, "name_default", Analyzer::Admin, w, 1.5));
+                v
+            };
             let mut scoring = Vec::new();
-            let head = search::parse(&complete.join(" "));
-            if let (Some(street), Some(number)) = (&head.street, &head.housenumber) {
-                scoring.push(index::search::match_all(schema, "address_street", analysis::Analyzer::Query, street, 1.0));
-                scoring.push(index::search::match_all(schema, "address_number", analysis::Analyzer::Housenumber, number, 2.0));
-            } else if !complete.is_empty() {
-                scoring.push(index::search::phrase(schema, "phrase_default", analysis::Analyzer::Query, &complete.join(" "), 3, 1.0));
+            // `phrase_first_tokens_only`.
+            if !complete.is_empty() {
+                scoring.push(iq::phrase(schema, "phrase_default", Analyzer::Query, &complete.join(" "), 3, 1.0));
             }
-            if let Some(last) = &last {
-                let mut any = vec![index::search::match_all(schema, "name_default", analysis::Analyzer::Query, last, 100.0)?];
-                for pt in index::PLACETYPES {
-                    any.extend(index::search::match_all(schema, &format!("parent_{pt}_ngram"), analysis::Analyzer::Admin, last, 1.0));
-                }
-                // `ngrams_last_token_only_multi`: a filter in `constant_score`, so the match adds 1.
-                scoring.push(index::search::any(any).map(|q| Box::new(index::tantivy::query::ConstScoreQuery::new(q, 1.0)) as Box<dyn index::tantivy::query::Query>));
+            // `ngrams_last_token_only_multi`: the name only with a street, no complete word or only numbers.
+            if !incomplete.is_empty() {
+                let last = incomplete.join(" ");
+                let name_only = street || complete.is_empty() || complete.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()));
+                scoring.push(if name_only {
+                    constant(iq::match_all(schema, "name_default", Analyzer::Query, &last, 100.0))
+                } else {
+                    constant(iq::any(ngram_fields(&last)))
+                });
+            }
+            // `admin_multi_match_first` and `admin_multi_match_last` on the `admin` text of the Parser.
+            let words: Vec<&str> = admin.split_whitespace().collect();
+            if words.len() >= 2 {
+                let head = words[..words.len() - 1].join(" ");
+                let mut v: Vec<Box<dyn Query>> =
+                    index::PLACETYPES.iter().filter_map(|pt| iq::match_min(schema, &format!("parent_{pt}"), Analyzer::Admin, &head, |_| 1, 1.0)).collect();
+                v.extend(iq::match_min(schema, "phrase_default", Analyzer::Admin, &head, |_| 1, 1.5));
+                scoring.push(iq::any(v));
+            }
+            if let Some(last) = words.last() {
+                scoring.push(iq::any(ngram_fields(last)));
             }
             search::query(scoring, Vec::new(), search::filters(&data, schema, &s.clean))
         });
         let places: Vec<Value> = places.into_iter().map(|p| p.1).collect();
         features = search::features(&data, &s.clean, &places, |_, _| {});
+        s.clean.insert("text".into(), json!(text));
+        s.clean.insert("parser".into(), json!("pelias"));
+        s.clean.insert("parsed_text".into(), Value::Object(t));
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
+}
+
+/// `sanitizer/_tokenizer.js`: the words of `subject` (else the text), split in complete words and the last word.
+/// The last word is complete when the Parser used all the text, or when it ends with a digit (no `address` layer
+/// filter, `prefix_match_numerals`).
+fn autocomplete_tokens(clean: &Map<String, Value>, text: &str, t: &Map<String, Value>) -> (Vec<String>, Vec<String>) {
+    let mut words = text;
+    let mut consumed = false;
+    if let Some(subject) = t.get("subject").and_then(Value::as_str) {
+        words = subject;
+        consumed = !t.contains_key("street") && !text.ends_with(subject);
+    }
+    let layers = search::strings(clean, "layers");
+    if words.ends_with(|c: char| c.is_ascii_digit()) && (layers.is_empty() || layers.iter().any(|l| l == "address")) {
+        consumed = true;
+    }
+    let mut tokens: Vec<String> = words.split(|c: char| c.is_whitespace() || matches!(c, ',' | '\\' | '/')).filter(|w| !w.is_empty()).map(String::from).collect();
+    if consumed || tokens.is_empty() {
+        return (tokens, Vec::new());
+    }
+    let last = tokens.pop().unwrap_or_default();
+    (tokens, vec![last])
 }
 
 /// The `/v1/search` chain of `routes/v1.js`: libpostal, Placeholder (simplified), `address_search_using_ids`, the
@@ -590,6 +638,16 @@ fn extent(features: &[Value]) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn autocomplete_tokens() {
+        let toks = |text: &str| super::autocomplete_tokens(&Default::default(), text, &super::pelias_parser::parsed_text(text));
+        assert_eq!(toks("grand pl"), (vec!["grand".into()], vec!["pl".into()]));
+        // The Parser read a street: the house number and the street are the subject, the last word stays a prefix.
+        assert_eq!(toks("rue de la loi 16, bru").1, ["loi"]);
+        // The subject ends with a digit (a postcode here): all the words are complete.
+        assert_eq!(toks("1000"), (vec!["1000".into()], Vec::<String>::new()));
+    }
+
     use super::*;
 
     #[test]

@@ -113,16 +113,6 @@ pub fn features(data: &Data, clean: &Map<String, Value>, places: &[Value], mut e
     out
 }
 
-/// `sanitizer/_tokenizer.js`: the complete words, and the last word when the text does not end with a space or a comma.
-pub fn split_tokens(text: &str) -> (Vec<String>, Option<String>) {
-    let words: Vec<String> = text.split([' ', ',', '\t', '\n']).filter(|w| !w.is_empty()).map(String::from).collect();
-    if text.ends_with([' ', ',', '\t', '\n']) || words.is_empty() {
-        return (words, None);
-    }
-    let (last, complete) = words.split_last().expect("not empty");
-    (complete.to_vec(), Some(last.clone()))
-}
-
 /// The key of a name in `Data::admin_names`: its tokens after `peliasQuery`.
 pub fn key(name: &str) -> String {
     analysis::analyze(analysis::Analyzer::Query, name).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ")
@@ -254,12 +244,6 @@ pub fn fallback_confidence(parsed_text: Option<&Map<String, Value>>, layer: &str
 mod tests {
     use super::*;
 
-    #[test]
-    fn tokens() {
-        assert_eq!(split_tokens("grand pl"), (vec!["grand".into()], Some("pl".into())));
-        assert_eq!(split_tokens("grand place "), (vec!["grand".into(), "place".into()], None));
-        assert_eq!(split_tokens("a,b"), (vec!["a".into()], Some("b".into())));
-    }
 
     #[test]
     fn parse_texts() {
