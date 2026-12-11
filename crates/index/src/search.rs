@@ -3,9 +3,9 @@
 
 use analysis::Analyzer;
 use tantivy::collector::TopDocs;
-use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, EnableScoring, Occur, Query, TermQuery, Weight};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, EnableScoring, Explanation, Scorer, Occur, Query, TermQuery, Weight};
 use tantivy::schema::{Field, IndexRecordOption, Schema};
-use tantivy::{DocAddress, Searcher, Term};
+use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, SegmentReader, TERMINATED, Term};
 
 /// The tokens of `text` after `analyzer`, with their positions.
 pub fn tokens(analyzer: Analyzer, text: &str) -> Vec<(usize, String)> {
@@ -58,9 +58,165 @@ pub fn match_min(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, r
     if n == 0 {
         return None;
     }
-    let clauses: Vec<(Occur, Box<dyn Query>)> = positions.into_iter().filter_map(|(_, v)| any(v)).map(|q| (Occur::Should, q)).collect();
-    let q = BooleanQuery::with_minimum_required_clauses(clauses, required(n).max(1));
-    Some(Box::new(BoostQuery::new(Box::new(q), boost)))
+    let required = required(n).max(1);
+    let terms: Vec<Vec<Term>> = positions.iter().map(|(_, v)| v.iter().flat_map(|q| { let mut t = Vec::new(); q.query_terms(&mut |x, _| t.push(x.clone())); t }).collect()).collect();
+    let clauses: Vec<Box<dyn Query>> = positions.into_iter().filter_map(|(_, v)| any(v)).collect();
+    let q: Box<dyn Query> = if required > 1 {
+        Box::new(MinShould { clauses, terms, required })
+    } else {
+        Box::new(BooleanQuery::with_minimum_required_clauses(clauses.into_iter().map(|q| (Occur::Should, q)).collect(), required))
+    };
+    Some(Box::new(BoostQuery::new(q, boost)))
+}
+
+/// `required` of the `clauses` must match, and the score is the sum of the clauses that match, as a `BooleanQuery`
+/// with `minimum_number_should_match`. A match has one of the `n - required + 1` clauses with the lowest document
+/// frequency: the candidates come from them, and the other clauses `seek` to each candidate.
+#[derive(Debug)]
+struct MinShould {
+    clauses: Vec<Box<dyn Query>>,
+    terms: Vec<Vec<Term>>,
+    required: usize,
+}
+
+impl Clone for MinShould {
+    fn clone(&self) -> Self {
+        MinShould { clauses: self.clauses.iter().map(|q| q.box_clone()).collect(), terms: self.terms.clone(), required: self.required }
+    }
+}
+
+impl Query for MinShould {
+    fn weight(&self, scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
+        let mut df: Vec<(u64, usize)> = Vec::new();
+        for (i, terms) in self.terms.iter().enumerate() {
+            let mut n = 0;
+            if let EnableScoring::Enabled { statistics_provider, .. } = scoring {
+                for t in terms {
+                    n += statistics_provider.doc_freq(t)?;
+                }
+            }
+            df.push((n, i));
+        }
+        df.sort();
+        let rare = df.iter().take(self.clauses.len() + 1 - self.required).map(|(_, i)| *i).collect();
+        let weights = self.clauses.iter().map(|q| q.weight(scoring)).collect::<tantivy::Result<_>>()?;
+        Ok(Box::new(MinShouldWeight { weights, rare, required: self.required }))
+    }
+
+    fn query_terms<'a>(&'a self, visitor: &mut dyn FnMut(&'a Term, bool)) {
+        for q in &self.clauses {
+            q.query_terms(visitor);
+        }
+    }
+}
+
+struct MinShouldWeight {
+    weights: Vec<Box<dyn Weight>>,
+    rare: Vec<usize>,
+    required: usize,
+}
+
+impl MinShouldWeight {
+    fn min_should_scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<MinShouldScorer> {
+        let scorers = self.weights.iter().map(|w| w.scorer(reader, boost)).collect::<tantivy::Result<_>>()?;
+        let mut s = MinShouldScorer { scorers, rare: self.rare.clone(), required: self.required, doc: 0, score: 0.0 };
+        s.find(0);
+        Ok(s)
+    }
+}
+
+impl Weight for MinShouldWeight {
+    fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
+        Ok(Box::new(self.min_should_scorer(reader, boost)?))
+    }
+
+    fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
+        let mut s = self.min_should_scorer(reader, 1.0)?;
+        if s.seek(doc) != doc {
+            return Err(tantivy::TantivyError::InvalidArgument(format!("document #({doc}) does not match")));
+        }
+        let mut e = Explanation::new("sum of the clauses that match", s.score);
+        for (w, sc) in self.weights.iter().zip(&s.scorers) {
+            if sc.doc() == doc {
+                e.add_detail(w.explain(reader, doc)?);
+            }
+        }
+        Ok(e)
+    }
+}
+
+struct MinShouldScorer {
+    scorers: Vec<Box<dyn Scorer>>,
+    rare: Vec<usize>,
+    required: usize,
+    doc: DocId,
+    score: Score,
+}
+
+impl MinShouldScorer {
+    /// The first document from `target` where `required` clauses match.
+    fn find(&mut self, mut target: DocId) {
+        loop {
+            let mut candidate = TERMINATED;
+            for &i in &self.rare {
+                let s = &mut self.scorers[i];
+                if s.doc() < target {
+                    s.seek(target);
+                }
+                candidate = candidate.min(s.doc());
+            }
+            if candidate == TERMINATED {
+                self.doc = TERMINATED;
+                return;
+            }
+            let (mut count, mut score) = (0, 0.0);
+            for s in &mut self.scorers {
+                if s.doc() < candidate {
+                    s.seek(candidate);
+                }
+                if s.doc() == candidate {
+                    count += 1;
+                    score += s.score();
+                }
+            }
+            if count >= self.required {
+                self.doc = candidate;
+                self.score = score;
+                return;
+            }
+            target = candidate + 1;
+        }
+    }
+}
+
+impl DocSet for MinShouldScorer {
+    fn advance(&mut self) -> DocId {
+        if self.doc != TERMINATED {
+            self.find(self.doc + 1);
+        }
+        self.doc
+    }
+
+    fn seek(&mut self, target: DocId) -> DocId {
+        if self.doc != TERMINATED && self.doc < target {
+            self.find(target);
+        }
+        self.doc
+    }
+
+    fn doc(&self) -> DocId {
+        self.doc
+    }
+
+    fn size_hint(&self) -> u32 {
+        self.rare.iter().map(|&i| self.scorers[i].size_hint()).sum()
+    }
+}
+
+impl Scorer for MinShouldScorer {
+    fn score(&mut self) -> Score {
+        self.score
+    }
 }
 
 /// `minimum_should_match: '1<-1 3<-25%'` of `match:main`: all of 1 clause, one less for 2 or 3, 25 % less above.
@@ -267,6 +423,33 @@ impl Bm25StatisticsProvider for BlendedStats<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_should_as_boolean_query() {
+        use tantivy::collector::TopDocs;
+        use tantivy::schema::TEXT;
+        let mut b = Schema::builder();
+        let f = b.add_text_field("t", TEXT);
+        let index = tantivy::Index::create_in_ram(b.build());
+        let mut w: tantivy::IndexWriter = index.writer(15_000_000).unwrap();
+        for d in ["a b c", "a b", "a c", "b c d", "a", "d", "a b c d", "c c d", "b d"] {
+            w.add_document(tantivy::doc!(f => d)).unwrap();
+        }
+        w.commit().unwrap();
+        let searcher = index.reader().unwrap().searcher();
+        let clause = |t: &str| Box::new(TermQuery::new(Term::from_field_text(f, t), IndexRecordOption::WithFreqs)) as Box<dyn Query>;
+        let words = ["a", "b", "c", "d"];
+        for required in 2..=4 {
+            let ours = MinShould { clauses: words.iter().map(|t| clause(t)).collect(), terms: words.iter().map(|t| vec![Term::from_field_text(f, t)]).collect(), required };
+            let theirs = BooleanQuery::with_minimum_required_clauses(words.iter().map(|t| (Occur::Should, clause(t))).collect(), required);
+            let top = |q: &dyn Query| searcher.search(q, &TopDocs::with_limit(20).order_by_score()).unwrap();
+            let (a, b) = (top(&ours), top(&theirs));
+            assert_eq!(a.len(), b.len(), "required {required}");
+            for (x, y) in a.iter().zip(&b) {
+                assert!((x.0 - y.0).abs() < 1e-5, "required {required}: {a:?} != {b:?}");
+            }
+        }
+    }
 
     #[test]
     fn distance_and_phrase() {
