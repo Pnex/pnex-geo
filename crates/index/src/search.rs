@@ -3,8 +3,8 @@
 
 use analysis::Analyzer;
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, TermQuery};
-use tantivy::schema::{IndexRecordOption, Schema};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::schema::{Field, IndexRecordOption, Schema};
 use tantivy::{DocAddress, Searcher, Term};
 
 /// The tokens of `text` after `analyzer`, with their positions.
@@ -111,7 +111,8 @@ pub fn km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 /// The top `size` documents of `query` with the Pelias score: the BM25 score of the clauses, plus the
 /// `focus`, `popularity` and `population` functions (each a `should` clause with `boost_mode: replace`).
 /// A document out of `rect` or `circle` gets `-inf` and the caller drops it.
-pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize) -> tantivy::Result<Vec<(f32, DocAddress)>> {
+/// `stats` gives the BM25 statistics, as `Global` for all the Partitions.
+pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize, stats: &dyn Bm25StatisticsProvider) -> tantivy::Result<Vec<(f32, DocAddress)>> {
     let g = geo.clone();
     let collector = TopDocs::with_limit(size).tweak_score(move |segment: &tantivy::SegmentReader| {
         let ff = segment.fast_fields();
@@ -153,7 +154,27 @@ pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize) -> ta
             s
         }
     });
-    Ok(searcher.search(query, &collector)?.into_iter().filter(|(s, _)| s.is_finite()).collect())
+    Ok(searcher.search_with_statistics_provider(query, &collector, stats)?.into_iter().filter(|(s, _)| s.is_finite()).collect())
+}
+
+/// The BM25 statistics of all the Partitions together, as one Elasticsearch index with `dfs_query_then_fetch`.
+/// The Partitions have the same schema, so a `Field` and a `Term` mean the same thing in each.
+/// shortcut: tantivy divides by all the documents, Elasticsearch by the documents with the field; a field that
+/// only some documents have (`address_street`) gets other idf and average length, measure before a fix.
+pub struct Global<'a>(pub &'a [Searcher]);
+
+impl Bm25StatisticsProvider for Global<'_> {
+    fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| s.total_num_tokens(field)).sum()
+    }
+
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| Bm25StatisticsProvider::total_num_docs(s)).sum()
+    }
+
+    fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
+        self.0.iter().map(|s| s.doc_freq(term)).sum()
+    }
 }
 
 #[cfg(test)]

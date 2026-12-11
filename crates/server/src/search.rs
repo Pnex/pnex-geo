@@ -71,7 +71,8 @@ pub fn query(scoring: Vec<Option<Box<dyn Query>>>, should: Vec<Box<dyn Query>>, 
         return None;
     }
     clauses.extend(should.into_iter().map(|q| (Occur::Should, q)));
-    clauses.extend(filters.into_iter().map(|q| (Occur::Must, q)));
+    // An Elasticsearch `filter` adds nothing to the score.
+    clauses.extend(filters.into_iter().map(|q| (Occur::Must, Box::new(index::tantivy::query::ConstScoreQuery::new(q, 0.0)) as Box<dyn Query>)));
     Some(Box::new(BooleanQuery::new(clauses)))
 }
 
@@ -79,11 +80,12 @@ pub fn query(scoring: Vec<Option<Box<dyn Query>>>, should: Vec<Box<dyn Query>>, 
 pub fn places(data: &Data, clean: &Map<String, Value>, geo: &Geo, build: impl Fn(&Schema) -> Option<Box<dyn Query>>) -> Vec<(f32, Value)> {
     let size = clean.get("querySize").and_then(Value::as_u64).unwrap_or(20) as usize;
     let mut hits = Vec::new();
-    for (reader, schema) in &data.partitions {
+    let searchers: Vec<_> = data.partitions.iter().map(|(reader, _)| reader.searcher()).collect();
+    let stats = search::Global(&searchers);
+    for ((_, schema), searcher) in data.partitions.iter().zip(&searchers) {
         let Some(q) = build(schema) else { continue };
-        let searcher = reader.searcher();
-        for (score, a) in search::top(&searcher, q.as_ref(), geo, size).unwrap_or_default() {
-            if let Ok(p) = index::place::stored(&searcher, schema, a) {
+        for (score, a) in search::top(searcher, q.as_ref(), geo, size, &stats).unwrap_or_default() {
+            if let Ok(p) = index::place::stored(searcher, schema, a) {
                 hits.push((score, p));
             }
         }

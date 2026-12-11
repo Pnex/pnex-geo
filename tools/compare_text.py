@@ -2,7 +2,8 @@
 # Usage: python3 -I tools/compare_text.py <route: autocomplete | search | search/admin | search/structured> <N> [show]
 # The text is the name of the Place (cut for autocomplete), then its locality for search.
 # search/admin: /v1/search on N random WOF Admin areas, with the name only (the Placeholder path).
-# It counts the same first gid, and the mean share of the Oracle top 10 found in our top 10.
+# It counts the same first gid, the same first label (duplicates of one address, such as the OA units, have
+# other gids), and the mean share of the Oracle top 10 found in our top 10.
 import json, sys, time, urllib.parse, urllib.request, urllib.error
 ROUTE, N, SHOW = sys.argv[1], int(sys.argv[2]), len(sys.argv) > 3
 ADMIN = ROUTE == "search/admin"
@@ -18,7 +19,7 @@ def get(base, params):
     try: body = urllib.request.urlopen(base + "/v1/" + ROUTE + "?" + urllib.parse.urlencode(params)).read()
     except urllib.error.HTTPError as e: body = e.read()
     return json.loads(body), time.perf_counter() - t
-first = overlap = total = 0; times = [0.0, 0.0]
+first = label = overlap = total = 0; times = [0.0, 0.0]
 for i, h in enumerate(hits):
     s = h["_source"]; name = s.get("name", {}).get("default")
     name = name[0] if isinstance(name, list) else name
@@ -39,10 +40,12 @@ for i, h in enumerate(hits):
     ours = [f["properties"]["gid"] for f in a.get("features", [])]
     theirs = [f["properties"]["gid"] for f in b.get("features", [])]
     total += 1
+    lab1 = lambda d: [f["properties"]["label"] for f in d.get("features", [])[:1]]
     if ours[:1] == theirs[:1]: first += 1
+    if lab1(a) == lab1(b): label += 1
     elif SHOW:
         lab = lambda d: [(f["properties"]["layer"], f["properties"]["label"][:40]) for f in d.get("features", [])[:3]]
         print(params, a.get("geocoding", {}).get("query", {}).get("parsed_text"), "\n  ours  ", lab(a), "\n  theirs", lab(b))
     overlap += len(set(ours[:10]) & set(theirs[:10])) / max(1, len(theirs[:10])) if theirs else (1 if not ours else 0)
-print(f"{sys.argv[1]}: {first} of {total} same first result, mean top-10 overlap {overlap / max(1, total):.2f}")
+print(f"{sys.argv[1]}: {first} of {total} same first result, {label} same first label, mean top-10 overlap {overlap / max(1, total):.2f}")
 print(f"mean HTTP time ours {times[0] / max(1, total) * 1000:.1f} ms, Oracle {times[1] / max(1, total) * 1000:.1f} ms")
