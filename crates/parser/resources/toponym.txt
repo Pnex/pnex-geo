@@ -1,0 +1,171 @@
+aat
+ab
+act
+ak
+al
+alabama
+alaska
+alberta
+ar
+arizona
+arkansas
+australian antarctic territory
+australian capital territory
+az
+bc
+british columbia
+ca
+california
+co
+colorado
+connecticut
+ct
+dc
+de
+delaware
+district of columbia
+fl
+florida
+ga
+georgia
+h k
+h k island
+h k s a r
+h.k
+h.k island
+h.k s.a.r
+h.k.s.a.r
+hawaii
+hi
+hk
+hk island
+hk s a r
+hk s.a.r
+hk sar
+hksar
+hong kong
+hong kong island
+hong kong special administrative region
+ia
+id
+idaho
+il
+illinois
+in
+indiana
+iowa
+jbt
+jervis bay territory
+kansas
+kentucky
+kln
+kowloon
+ks
+ky
+la
+louisiana
+ma
+maine
+manitoba
+maryland
+massachusetts
+mb
+md
+me
+melb
+melbourne
+mi
+michigan
+minnesota
+mississippi
+missouri
+mn
+mo
+montana
+ms
+mt
+nb
+nc
+nd
+ne
+nebraska
+nevada
+new brunswick
+new hampshire
+new jersey
+new mexico
+new south wales
+new territories
+new york
+newfoundland
+nh
+nj
+nl
+nm
+north carolina
+north dakota
+northern territory
+northwest territories
+nova scotia
+ns
+nsw
+nt
+nu
+nunavut
+nv
+nwt
+ny
+oh
+ohio
+ok
+oklahoma
+on
+ontario
+or
+oregon
+pa
+pe
+pei
+pennsylvania
+prince edward island
+qc
+qld
+quebec
+queensland
+rhode island
+ri
+sa
+saskatchewan
+sc
+sd
+sk
+south carolina
+south dakota
+southern australia
+tas
+tasmania
+tennessee
+texas
+the yukon
+tn
+tx
+ut
+utah
+va
+vermont
+vic
+victoria
+virginia
+vt
+wa
+washington
+west virginia
+western australia
+wi
+wisconsin
+wv
+wy
+wyoming
+yt
+yukon
+yukon territory

@@ -1,0 +1,240 @@
+c h
+c hgwy
+c hi
+c hw
+c hway
+c hwy
+c r
+c rd
+c rt
+c rte
+c.h
+c.h.
+c.hgwy
+c.hi
+c.hw
+c.hway
+c.hwy
+c.r
+c.r.
+c.rd
+c.rt
+c.rte
+ch
+co hgwy
+co hi
+co hw
+co hway
+co hwy
+co r
+co rd
+co rt
+co rte
+co.hgwy
+co.hi
+co.hw
+co.hway
+co.hwy
+co.r
+co.rd
+co.rt
+co.rte
+county highway
+county road
+county route
+county touring route
+cr
+cty hgwy
+cty hi
+cty hw
+cty hway
+cty hwy
+cty r
+cty rd
+cty rt
+cty rte
+cty.hgwy
+cty.hi
+cty.hw
+cty.hway
+cty.hwy
+cty.r
+cty.rd
+cty.rt
+cty.rte
+farm road
+fm
+hgwy
+hi
+hi rd
+hi.rd
+high road
+highroad
+highway
+hird
+hrd
+hw
+hway
+hwy
+hwye
+hywy
+i
+i h
+ih
+interstate
+interstate highway
+r
+ranch road
+raod
+rd
+rm
+ro
+roa
+road
+route
+rt
+rte
+s h
+s hgwy
+s hi
+s highway
+s hw
+s hway
+s hwy
+s r
+s rd
+s road
+s route
+s rt
+s rte
+s.h
+s.h.
+s.hgwy
+s.hi
+s.highway
+s.hw
+s.hway
+s.hwy
+s.r
+s.r.
+s.rd
+s.road
+s.route
+s.rt
+s.rte
+sh
+shwy
+sr
+srd
+srt
+srte
+st h
+st hgwy
+st hi
+st highway
+st hw
+st hway
+st hwy
+st rd
+st road
+st route
+st rt
+st rte
+st.h
+st.hgwy
+st.hi
+st.highway
+st.hw
+st.hway
+st.hwy
+st.rd
+st.road
+st.route
+st.rt
+st.rte
+state highway
+state rd
+state road
+state route
+state rt
+state rte
+statehighway
+staterd
+stateroad
+stateroute
+statert
+strd
+strt
+strte
+t h
+t hgwy
+t hi
+t hw
+t hway
+t hwy
+t r
+t rd
+t rt
+t rte
+t.h
+t.h.
+t.hgwy
+t.hi
+t.hw
+t.hway
+t.hwy
+t.r
+t.r.
+t.rd
+t.rt
+t.rte
+th
+township highway
+township rd
+township road
+township route
+tp rd
+tr
+trd
+trt
+tshp h
+tshp hgwy
+tshp hi
+tshp hw
+tshp hway
+tshp hwy
+tshp r
+tshp rd
+tshp rt
+tshp rte
+tshp.h
+tshp.hgwy
+tshp.hi
+tshp.hw
+tshp.hway
+tshp.hwy
+tshp.r
+tshp.rd
+tshp.rt
+tshp.rte
+twp h
+twp hgwy
+twp hi
+twp hw
+twp hway
+twp hwy
+twp r
+twp rd
+twp rt
+twp rte
+twp.h
+twp.hgwy
+twp.hi
+twp.hw
+twp.hway
+twp.hwy
+twp.r
+twp.rd
+twp.rt
+twp.rte
+twpr

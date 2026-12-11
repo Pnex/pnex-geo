@@ -1,0 +1,557 @@
+c
+center
+central
+centre
+cn
+cntre
+cntrl
+ctr
+ctre
+ctrl
+e
+east
+eastern
+eastrn
+est
+este
+estn
+estrn
+indre
+levant
+lower
+lowr
+lwr
+mddl
+mdl
+middle
+midle
+midtre
+n
+n e
+n east
+n eastern
+n eastrn
+n estn
+n estrn
+n o
+n w
+n west
+n western
+n westrn
+n wst
+n wstn
+n wstrn
+n z
+n.
+n.e
+n.e.
+n.o
+n.o.
+n.w
+n.w.
+n.z
+n.z.
+ndr
+ne
+neast
+neastern
+neastrn
+nedre
+nestn
+nestrn
+no
+noerdlich
+noerdliche
+noerdlicher
+noerdliches
+noord
+noord oost
+noord oosten
+noord west
+noord westen
+noordelijke
+noorden
+noordoost
+noordoosten
+noordwest
+noordwesten
+noordzijde
+nord
+nord est
+nord ouest
+norden
+nordeste
+nordl
+nordlich
+nordliche
+nordlicher
+nordliches
+nordoestlich
+nordost
+nordosten
+nordostlich
+nordre
+nordvest
+nordwest
+nordwestliche
+nordöstlich
+nordøst
+noreste
+norh
+norh e
+norh east
+norh eastern
+norh eastrn
+norh estn
+norh estrn
+norh w
+norh west
+norh western
+norh westrn
+norh wst
+norh wstn
+norh wstrn
+norhe
+norheast
+norheastern
+norheastrn
+norhestn
+norhestrn
+norhw
+norhwest
+norhwestern
+norhwestrn
+norhwst
+norhwstn
+norhwstrn
+noroeste
+nort
+nort e
+nort east
+nort eastern
+nort eastrn
+nort estn
+nort estrn
+nort w
+nort west
+nort western
+nort westrn
+nort wst
+nort wstn
+nort wstrn
+norte
+norteast
+norteastern
+norteastrn
+nortestn
+nortestrn
+north
+north e
+north east
+north eastern
+north eastrn
+north estn
+north estrn
+north w
+north west
+north western
+north westrn
+north wst
+north wstn
+north wstrn
+northe
+northeast
+northeastern
+northeastrn
+northestn
+northestrn
+northw
+northwest
+northwestern
+northwestrn
+northwst
+northwstn
+northwstrn
+nortw
+nortwest
+nortwestern
+nortwestrn
+nortwst
+nortwstn
+nortwstrn
+nrt
+nrt e
+nrt east
+nrt eastern
+nrt eastrn
+nrt estn
+nrt estrn
+nrt w
+nrt west
+nrt western
+nrt westrn
+nrt wst
+nrt wstn
+nrt wstrn
+nrte
+nrteast
+nrteastern
+nrteastrn
+nrtestn
+nrtestrn
+nrth
+nrth e
+nrth east
+nrth eastern
+nrth eastrn
+nrth estn
+nrth estrn
+nrth w
+nrth west
+nrth western
+nrth westrn
+nrth wst
+nrth wstn
+nrth wstrn
+nrthe
+nrtheast
+nrtheastern
+nrtheastrn
+nrthestn
+nrthestrn
+nrthw
+nrthwest
+nrthwestern
+nrthwestrn
+nrthwst
+nrthwstn
+nrthwstrn
+nrtw
+nrtwest
+nrtwestern
+nrtwestrn
+nrtwst
+nrtwstn
+nrtwstrn
+nth
+nth e
+nth east
+nth eastern
+nth eastrn
+nth estn
+nth estrn
+nth w
+nth west
+nth western
+nth westrn
+nth wst
+nth wstn
+nth wstrn
+nthe
+ntheast
+ntheastern
+ntheastrn
+nthestn
+nthestrn
+nthw
+nthwest
+nthwestern
+nthwestrn
+nthwst
+nthwstn
+nthwstrn
+nv
+nw
+nwest
+nwestern
+nwestrn
+nwst
+nwstn
+nwstrn
+nz
+nördl
+nördlich
+nördliche
+nördlicher
+nördliches
+nø
+o
+o z
+o.z
+o.z.
+occidental
+occidente
+oeste
+oestlich
+oestliche
+oestlicher
+oestliches
+oost
+oostelijke
+oosten
+oostzijde
+orient
+oriental
+oriente
+ost
+osten
+ostl
+ostlich
+ostliche
+ostlicher
+ostliches
+ostre
+ote
+ouest
+ovre
+ovste
+oz
+poniente
+pte
+s
+s e
+s east
+s eastern
+s eastrn
+s estn
+s estrn
+s o
+s w
+s west
+s western
+s westrn
+s wst
+s wstn
+s wstrn
+s.e
+s.e.
+s.o
+s.o.
+s.w
+s.w.
+sdr
+se
+seast
+seastern
+seastrn
+sentrum
+sestn
+sestrn
+so
+so e
+so east
+so eastern
+so eastrn
+so estn
+so estrn
+so w
+so west
+so western
+so westrn
+so wst
+so wstn
+so wstrn
+soeast
+soeastern
+soeastrn
+soestn
+soestrn
+sondre
+sor
+sorre
+south
+south e
+south east
+south eastern
+south eastrn
+south estn
+south estrn
+south w
+south west
+south western
+south westrn
+south wst
+south wstn
+south wstrn
+southe
+southeast
+southeastern
+southeastrn
+southestn
+southestrn
+southw
+southwest
+southwestern
+southwestrn
+southwst
+southwstn
+southwstrn
+sowest
+sowestern
+sowestrn
+sowst
+sowstn
+sowstrn
+sth
+sth e
+sth east
+sth eastern
+sth eastrn
+sth estn
+sth estrn
+sth w
+sth west
+sth western
+sth westrn
+sth wst
+sth wstn
+sth wstrn
+sthe
+stheast
+stheastern
+stheastrn
+sthestn
+sthestrn
+sthw
+sthwest
+sthwestern
+sthwestrn
+sthwst
+sthwstn
+sthwstrn
+sud
+sud est
+sud ouest
+suden
+sudl
+sudlich
+sudliche
+sudlicher
+sudliches
+sudost
+sudosten
+sudostlich
+sudostliche
+sudostlicher
+sudostliches
+sudwest
+sudwesten
+sudwestlich
+sudwestliche
+sudwestlicher
+sudwestliches
+sued
+sueden
+suedlich
+suedliche
+suedlicher
+suedliches
+suedoestlich
+suedoestliche
+suedoestlicher
+suedoestliches
+suedost
+suedosten
+suedwest
+suedwesten
+suedwestlich
+suedwestliche
+suedwestlicher
+suedwestliches
+sur
+sureste
+suroeste
+sv
+sw
+swest
+swestern
+swestrn
+swst
+swstn
+swstrn
+syd
+sydvest
+sydøst
+sø
+søndre
+sør
+sørre
+süd
+süden
+südl
+südlich
+südliche
+südlicher
+südliches
+südost
+südosten
+südwest
+südwesten
+südwestlich
+südwestliche
+südwestlicher
+südwestliches
+südöstlich
+südöstliche
+südöstlicher
+südöstliches
+up
+upper
+uppr
+upr
+v
+vest
+vestre
+w
+w z
+w.z
+w.z.
+west
+westelijke
+westen
+western
+westl
+westlich
+westliche
+westlicher
+westliches
+westrn
+westzijde
+wst
+wstn
+wstrn
+wz
+ytre
+z
+z o
+z w
+z z
+z.o
+z.o.
+z.w
+z.w.
+z.z
+z.z.
+zo
+zuid
+zuid oost
+zuid oosten
+zuiden
+zuidlijke
+zuidoost
+zuidoosten
+zuidwest
+zuidwesten
+zuidzijde
+zw
+zz
+östl
+östlich
+östliche
+östlicher
+östliches
+ø
+øst
+østre
+øvre
+øvste
