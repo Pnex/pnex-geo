@@ -17,6 +17,7 @@ struct Options {
     country: *mut c_char,
 }
 
+#[cfg(not(postal_absent))]
 unsafe extern "C" {
     fn libpostal_setup_datadir(datadir: *mut c_char) -> bool;
     fn libpostal_setup_parser_datadir(datadir: *mut c_char) -> bool;
@@ -24,6 +25,27 @@ unsafe extern "C" {
     fn libpostal_parse_address(address: *mut c_char, options: Options) -> *mut Response;
     fn libpostal_address_parser_response_destroy(r: *mut Response);
 }
+
+/// Stubs when the build has no `libpostal.a`: `setup` fails, so `parse` is never called.
+#[cfg(postal_absent)]
+mod absent {
+    use super::{Options, Response, c_char};
+    pub unsafe fn libpostal_setup_datadir(_: *mut c_char) -> bool {
+        false
+    }
+    pub unsafe fn libpostal_setup_parser_datadir(_: *mut c_char) -> bool {
+        false
+    }
+    pub unsafe fn libpostal_get_address_parser_default_options() -> Options {
+        Options { language: std::ptr::null_mut(), country: std::ptr::null_mut() }
+    }
+    pub unsafe fn libpostal_parse_address(_: *mut c_char, _: Options) -> *mut Response {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn libpostal_address_parser_response_destroy(_: *mut Response) {}
+}
+#[cfg(postal_absent)]
+use absent::*;
 
 /// The loaded model. shortcut: one call at a time (a Mutex); measure whether parallel calls are safe before removing it.
 static PARSER: OnceLock<Mutex<()>> = OnceLock::new();
