@@ -12,6 +12,7 @@ use tantivy::{Index, IndexSettings, IndexSortByField, IndexWriter, Order, Tantiv
 pub mod exp;
 pub mod place;
 pub mod reverse;
+pub mod search;
 
 pub use tantivy;
 

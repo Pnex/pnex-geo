@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 axum = "0.8"
+analysis = { path = "../analysis" }
 index = { path = "../index" }
 admin = { path = "../admin" }
 isocountry = "0.3"

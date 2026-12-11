@@ -1,0 +1,39 @@
+# Compares a text route of PNeX Pelias (127.0.0.1:4001) with the Oracle (127.0.0.1:4000) on N random Places.
+# Usage: python3 -I tools/compare_text.py <route: autocomplete | search | search/structured> <N> [show]
+# The text is the name of the Place (cut for autocomplete), then its locality for search.
+# It counts the same first gid, and the mean share of the Oracle top 10 found in our top 10.
+import json, sys, time, urllib.parse, urllib.request, urllib.error
+ROUTE, N, SHOW = sys.argv[1], int(sys.argv[2]), len(sys.argv) > 3
+def post(url, body):
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})))
+hits = post("http://localhost:9200/pelias/_search", {"size": N, "_source": ["name.default", "parent.locality", "address_parts", "layer"],
+            "query": {"function_score": {"random_score": {"seed": 5, "field": "_seq_no"}}}})["hits"]["hits"]
+def get(base, params):
+    t = time.perf_counter()
+    try: body = urllib.request.urlopen(base + "/v1/" + ROUTE + "?" + urllib.parse.urlencode(params)).read()
+    except urllib.error.HTTPError as e: body = e.read()
+    return json.loads(body), time.perf_counter() - t
+first = overlap = total = 0; times = [0.0, 0.0]
+for i, h in enumerate(hits):
+    s = h["_source"]; name = s.get("name", {}).get("default")
+    name = name[0] if isinstance(name, list) else name
+    if not name: continue
+    loc = (s.get("parent", {}).get("locality") or [None])[0]
+    if ROUTE == "autocomplete":
+        params = {"text": name[: max(3, len(name) * (1 + i % 3) // 3)]}
+    elif ROUTE == "search":
+        params = {"text": name + (", " + loc if loc else "")}
+    else:
+        a = s.get("address_parts") or {}
+        if not a.get("street"): continue
+        params = {"address": " ".join(filter(None, [a.get("number"), a.get("street")])), "locality": loc or "", "country": "BEL"}
+    a, ta = get("http://127.0.0.1:4001", params); b, tb = get("http://127.0.0.1:4000", params)
+    times[0] += ta; times[1] += tb
+    ours = [f["properties"]["gid"] for f in a.get("features", [])]
+    theirs = [f["properties"]["gid"] for f in b.get("features", [])]
+    total += 1
+    if ours[:1] == theirs[:1]: first += 1
+    elif SHOW: print(params, "\n  ours  ", ours[:3], "\n  theirs", theirs[:3])
+    overlap += len(set(ours[:10]) & set(theirs[:10])) / max(1, len(theirs[:10])) if theirs else (1 if not ours else 0)
+print(f"{ROUTE}: {first} of {total} same first result, mean top-10 overlap {overlap / max(1, total):.2f}")
+print(f"mean HTTP time ours {times[0] / max(1, total) * 1000:.1f} ms, Oracle {times[1] / max(1, total) * 1000:.1f} ms")

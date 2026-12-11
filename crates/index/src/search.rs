@@ -1,0 +1,135 @@
+//! Text queries on the Index: the leaf queries of `pelias-query` and the Pelias score
+//! (`docs/architecture/run.md` §3.1, D31). The routes build their clauses with these functions.
+
+use analysis::Analyzer;
+use tantivy::collector::TopDocs;
+use tantivy::query::{BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::schema::{IndexRecordOption, Schema};
+use tantivy::{DocAddress, Searcher, Term};
+
+/// The tokens of `text` after `analyzer`, with their positions.
+pub fn tokens(analyzer: Analyzer, text: &str) -> Vec<(usize, String)> {
+    analysis::analyze(analyzer, text).into_iter().map(|t| (t.position as usize, t.text)).collect()
+}
+
+fn term(schema: &Schema, field: &str, text: &str) -> Option<Term> {
+    Some(Term::from_field_text(schema.get_field(field).ok()?, text))
+}
+
+/// `match` with `operator: and`... as one term per token, all required. `None` if the field or the tokens are absent.
+pub fn match_all(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, boost: f32) -> Option<Box<dyn Query>> {
+    let t = tokens(analyzer, text);
+    if t.is_empty() {
+        return None;
+    }
+    let clauses: Vec<(Occur, Box<dyn Query>)> = t
+        .iter()
+        .map(|(_, w)| Some((Occur::Must, Box::new(TermQuery::new(term(schema, field, w)?, IndexRecordOption::WithFreqs)) as Box<dyn Query>)))
+        .collect::<Option<_>>()?;
+    Some(Box::new(BoostQuery::new(Box::new(BooleanQuery::new(clauses)), boost)))
+}
+
+/// `match_phrase` with `slop`: one term, or a phrase of all the tokens.
+pub fn phrase(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, slop: u32, boost: f32) -> Option<Box<dyn Query>> {
+    let t = tokens(analyzer, text);
+    let q: Box<dyn Query> = match t.as_slice() {
+        [] => return None,
+        [(_, w)] => Box::new(TermQuery::new(term(schema, field, w)?, IndexRecordOption::WithFreqs)),
+        _ => {
+            // Tokens at the same position (synonyms of the query) keep the first one.
+            let mut terms: Vec<(usize, Term)> = Vec::new();
+            for (p, w) in &t {
+                if !terms.iter().any(|(q, _)| q == p) {
+                    terms.push((*p, term(schema, field, w)?));
+                }
+            }
+            let mut q = PhraseQuery::new_with_offset(terms);
+            q.set_slop(slop);
+            Box::new(q)
+        }
+    };
+    Some(Box::new(BoostQuery::new(q, boost)))
+}
+
+/// One of the queries must match (`multi_match` of type `best_fields` or `cross_fields`, simplified).
+pub fn any(queries: Vec<Box<dyn Query>>) -> Option<Box<dyn Query>> {
+    if queries.is_empty() {
+        return None;
+    }
+    Some(Box::new(BooleanQuery::new(queries.into_iter().map(|q| (Occur::Should, q)).collect())))
+}
+
+/// The raw `values` of `field`, one must match (`terms`).
+pub fn terms(schema: &Schema, field: &str, values: &[String]) -> Option<Box<dyn Query>> {
+    any(values.iter().filter_map(|v| Some(Box::new(TermQuery::new(term(schema, field, v)?, IndexRecordOption::Basic)) as Box<dyn Query>)).collect())
+}
+
+/// The geographic filters and the score functions of a query.
+#[derive(Debug, Clone, Default)]
+pub struct Geo {
+    /// `min_lat`, `min_lon`, `max_lat`, `max_lon`.
+    pub rect: Option<[f64; 4]>,
+    /// `lat`, `lon`, radius in km.
+    pub circle: Option<(f64, f64, f64)>,
+    /// `focus.point`: `lat`, `lon`, weight of the `exp` decay (scale 50 km, decay 0.5).
+    pub focus: Option<(f64, f64, f32)>,
+    /// Weight of `population` (`log1p`, max boost 20). `popularity` has weight 1.
+    pub population_weight: f32,
+}
+
+/// Distance in km on a sphere, as Elasticsearch `arc`.
+pub fn km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let a = ((p2 - p1) / 2.0).sin().powi(2) + p1.cos() * p2.cos() * ((lon2 - lon1).to_radians() / 2.0).sin().powi(2);
+    2.0 * 6_371.0088 * a.sqrt().asin()
+}
+
+/// The top `size` documents of `query` with the Pelias score: the BM25 score of the clauses, plus the
+/// `focus`, `popularity` and `population` functions (each a `should` clause with `boost_mode: replace`).
+/// A document out of `rect` or `circle` gets `-inf` and the caller drops it.
+pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize) -> tantivy::Result<Vec<(f32, DocAddress)>> {
+    let g = geo.clone();
+    let collector = TopDocs::with_limit(size).tweak_score(move |segment: &tantivy::SegmentReader| {
+        let ff = segment.fast_fields();
+        let col = |n: &str| ff.u64(n).ok().map(|c| c.first_or_default_col(0));
+        let (pop, popu) = (col("popularity"), col("population"));
+        let (lat, lon) = (ff.f64("lat").ok().map(|c| c.first_or_default_col(0.0)), ff.f64("lon").ok().map(|c| c.first_or_default_col(0.0)));
+        let g = g.clone();
+        move |doc: tantivy::DocId, score: tantivy::Score| {
+            let (y, x) = (lat.as_ref().map_or(0.0, |c| c.get_val(doc)), lon.as_ref().map_or(0.0, |c| c.get_val(doc)));
+            if let Some([s, w, n, e]) = g.rect
+                && !(y >= s && y <= n && x >= w && x <= e)
+            {
+                return f32::NEG_INFINITY;
+            }
+            if let Some((cy, cx, r)) = g.circle
+                && km(cy, cx, y, x) > r
+            {
+                return f32::NEG_INFINITY;
+            }
+            let log1p = |v: u64, w: f32| (w * ((1 + v) as f32).log10()).min(20.0);
+            let mut s = score;
+            s += pop.as_ref().map_or(0.0, |c| log1p(c.get_val(doc), 1.0));
+            s += popu.as_ref().map_or(0.0, |c| log1p(c.get_val(doc), g.population_weight));
+            if let Some((fy, fx, w)) = g.focus {
+                s += w * 0.5f32.powf((km(fy, fx, y, x) / 50.0) as f32);
+            }
+            s
+        }
+    });
+    Ok(searcher.search(query, &collector)?.into_iter().filter(|(s, _)| s.is_finite()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distance_and_phrase() {
+        assert!((km(50.8466, 4.3528, 51.2194, 4.4025) - 41.6).abs() < 0.5); // Brussels - Antwerp
+        let schema = crate::schema(&["default"]);
+        assert!(phrase(&schema, "phrase_default", Analyzer::Query, "Grand Place", 3, 1.0).is_some());
+        assert!(phrase(&schema, "nope", Analyzer::Query, "Grand Place", 3, 1.0).is_none());
+        assert!(match_all(&schema, "phrase_default", Analyzer::Query, " ", 1.0).is_none());
+    }
+}

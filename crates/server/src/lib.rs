@@ -17,6 +17,7 @@ use targets::TypeMapping;
 
 pub mod dedupe;
 pub mod sanitize;
+pub mod search;
 pub mod targets;
 
 /// One Index per Partition, and the data of `changeLanguage`.
@@ -46,7 +47,7 @@ impl Data {
 pub const OPENAPI: &str = include_str!("openapi.json");
 
 /// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
-pub const ROUTES: [&str; 4] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json"];
+pub const ROUTES: [&str; 5] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete"];
 
 pub fn router(data: Data) -> Router {
     Router::new()
@@ -54,6 +55,7 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[1], get(reverse))
         .route(ROUTES[2], get(|| async { "ok" }))
         .route(ROUTES[3], get(|| async { ([(header::CONTENT_TYPE, "application/json")], OPENAPI) }))
+        .route(ROUTES[4], get(autocomplete))
         .with_state(Arc::new(data))
 }
 
@@ -211,12 +213,7 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
             }
             places.extend(coarse_reverse(&data.admin, lat, lon, &asked));
         }
-        let lang = index::place::Lang {
-            name: s.clean["lang"]["name"].as_str().unwrap_or("").into(),
-            iso6391: s.clean["lang"]["iso6391"].as_str().unwrap_or("").into(),
-            iso6393: s.clean["lang"]["iso6393"].as_str().unwrap_or("").into(),
-            via: s.clean["lang"]["via"].as_str().unwrap_or("").into(),
-        };
+        let lang = lang_of(&s.clean);
         for i in dedupe::dedupe(&places, Some(&lang.iso6393), size) {
             let mut p = places[i].clone();
             let distance = geolib_distance(lat, lon, p["center"][1].as_f64().unwrap_or(0.0), p["center"][0].as_f64().unwrap_or(0.0)) / 1000.0;
@@ -228,6 +225,41 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
         }
     }
     envelope(&headers, s.clean, warnings, s.errors, features)
+}
+
+/// The request language that the sanitizers put in `clean.lang`.
+pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
+    let l = |k: &str| clean.get("lang").and_then(|v| v[k].as_str()).unwrap_or("").to_owned();
+    index::place::Lang { name: l("name"), iso6391: l("iso6391"), iso6393: l("iso6393"), via: l("via") }
+}
+
+/// The `/v1/autocomplete` chain of `routes/v1.js`, with the query of `query/autocomplete.js`, simplified:
+/// each complete word must match the name or an Admin area, and the last word must match the start of a word
+/// of the name (edge n-gram, boost 100) or of an Admin area. No Parser yet.
+async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
+    let s = sanitize::search(&q, header, &data.types, &[]);
+    let mut features = Vec::new();
+    if s.errors.is_empty() {
+        let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("");
+        let (complete, last) = search::split_tokens(text);
+        let geo = search::geo(&s.clean, 15.0, 3.0, 50.0);
+        let places = search::places(&data, &s.clean, &geo, |schema| {
+            let mut scoring: Vec<Option<Box<dyn index::tantivy::query::Query>>> =
+                complete.iter().map(|w| search::word_in_name_or_admin(schema, w)).collect();
+            if let Some(last) = &last {
+                let mut any = vec![index::search::match_all(schema, "name_default", analysis::Analyzer::Query, last, 100.0)?];
+                for pt in index::PLACETYPES {
+                    any.extend(index::search::match_all(schema, &format!("parent_{pt}_ngram"), analysis::Analyzer::Admin, last, 1.0));
+                }
+                scoring.push(index::search::any(any));
+            }
+            search::query(scoring, search::filters(&data, schema, &s.clean))
+        });
+        let places: Vec<Value> = places.into_iter().map(|p| p.1).collect();
+        features = search::features(&data, &s.clean, &places, |_, _| {});
+    }
+    envelope(&headers, s.clean, s.warnings, s.errors, features)
 }
 
 /// `controller/coarse_reverse.js` with the lookup of `pelias/pip-service`: one WOF Place for the most granular
@@ -268,7 +300,7 @@ fn coarse_reverse(admin: &admin::AdminIndex, lat: f64, lon: f64, asked: &[String
 }
 
 /// `geolib` 3.3.14 `getDistance`, in meters, rounded to 1 m.
-fn geolib_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+pub(crate) fn geolib_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let (a, b) = (lat1.to_radians(), lat2.to_radians());
     let cos = b.sin() * a.sin() + b.cos() * a.cos() * (lon1 - lon2).to_radians().cos();
     (cos.clamp(-1.0, 1.0).acos() * 6_378_137.0).round()
