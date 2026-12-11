@@ -2,12 +2,13 @@
 # Usage: python3 -I tools/compare_text.py <route: autocomplete | search | search/admin | search/structured> <N> [show]
 # The text is the name of the Place (cut for autocomplete), then its locality for search.
 # search/admin: /v1/search on N random WOF Admin areas, with the name only (the Placeholder path).
+# search/forms: /v1/search with other forms of text: address with postcode, postcode, street and locality, lower case.
 # It counts the same first gid, the same first label (duplicates of one address, such as the OA units, have
 # other gids), and the mean share of the Oracle top 10 found in our top 10.
 import json, sys, time, urllib.parse, urllib.request, urllib.error
 ROUTE, N, SHOW = sys.argv[1], int(sys.argv[2]), len(sys.argv) > 3
-ADMIN = ROUTE == "search/admin"
-if ADMIN: ROUTE = "search"
+ADMIN, FORMS = ROUTE == "search/admin", ROUTE == "search/forms"
+if ADMIN or FORMS: ROUTE = "search"
 random = {"function_score": {"random_score": {"seed": 5, "field": "_seq_no"}}}
 if ADMIN: random["function_score"]["query"] = {"term": {"source": "whosonfirst"}}
 def post(url, body):
@@ -29,6 +30,16 @@ for i, h in enumerate(hits):
         params = {"text": name[: max(3, len(name) * (1 + i % 3) // 3)]}
     elif ADMIN:
         params = {"text": name}
+    elif FORMS:
+        a = s.get("address_parts") or {}
+        num, street, zip_ = a.get("number"), a.get("street"), a.get("zip")
+        form = i % 5
+        if form == 0 and street and num: text = f"{street} {num}, {zip_ or ''} {loc or ''}"
+        elif form == 1 and zip_: text = zip_
+        elif form == 2 and street: text = f"{street}, {loc or ''}"
+        elif form == 3: text = f"{name} {loc or ''}".lower()
+        else: text = f"{num + ' ' if num else ''}{street or name} {zip_ or ''}"
+        params = {"text": " ".join(text.replace(" ,", ",").split()).strip(", ")}
     elif ROUTE == "search":
         params = {"text": name + (", " + loc if loc else "")}
     else:

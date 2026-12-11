@@ -5,7 +5,7 @@
 
 use analysis::Analyzer;
 use index::search::{self as q, Geo};
-use index::tantivy::query::Query;
+use index::tantivy::query::{BooleanQuery, Occur, Query};
 use index::tantivy::schema::Schema;
 use serde_json::{Map, Value, json};
 
@@ -195,18 +195,26 @@ pub fn with_ids(data: &Data, clean: &Map<String, Value>, t: &Map<String, Value>,
             }
             let get = |k: &str| t.get(k).and_then(Value::as_str);
             let phrase = |field: &str, analyzer, v: &str, slop| q::phrase(schema, field, analyzer, v, slop, 1.0);
-            let mut must = vec![phrase("address_street", Analyzer::Query, get("street")?, 4)];
-            let mut should = Vec::new();
-            if *layer == "address" {
-                must.push(phrase("address_number", Analyzer::Housenumber, get("housenumber")?, 0));
-                if let Some(unit) = get("unit") {
-                    must.push(phrase("address_unit", Analyzer::Unit, unit, 0));
-                }
-                should.extend(get("postalcode").and_then(|z| phrase("address_zip", Analyzer::Zip, z, 0)));
-                should.extend(phrase("phrase_default", Analyzer::Query, get("housenumber")?, 0));
-            }
+            let street = || phrase("address_street", Analyzer::Query, get("street")?, 4);
             filters.push(q::terms(schema, "layer", &[(*layer).to_owned()])?);
-            search::query(must, should, filters)
+            if *layer == "street" {
+                return search::query(vec![street()], Vec::new(), filters);
+            }
+            // `createUnitAndAddressShould` or `createAddressShould`, and `createPostcodeAndAddressShould`: one
+            // `should` each, so their scores add up.
+            let number = get("housenumber")?;
+            let address = |first: Option<Option<Box<dyn Query>>>| -> Option<Box<dyn Query>> {
+                let mut c = vec![(Occur::Must, phrase("address_number", Analyzer::Housenumber, number, 0)?), (Occur::Must, street()?)];
+                if let Some(first) = first {
+                    c.push((Occur::Must, first?));
+                }
+                c.extend(phrase("phrase_default", Analyzer::Query, number, 0).map(|q| (Occur::Should, q)));
+                Some(Box::new(BooleanQuery::new(c)))
+            };
+            let mut clauses: Vec<Box<dyn Query>> = Vec::new();
+            clauses.extend(get("postalcode").and_then(|z| address(Some(phrase("address_zip", Analyzer::Zip, z, 0)))));
+            clauses.extend(address(get("unit").map(|u| phrase("address_unit", Analyzer::Unit, u, 0))));
+            search::query(vec![q::any(clauses)], Vec::new(), filters)
         });
         (!hits.is_empty()).then_some(hits)
     })
