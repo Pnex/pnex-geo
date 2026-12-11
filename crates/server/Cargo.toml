@@ -4,7 +4,12 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+# libpostal (D9) for /v1/search: build with LIBPOSTAL_DIR, load the model with LIBPOSTAL_DATA.
+libpostal = ["dep:postal"]
+
 [dependencies]
+postal = { path = "../postal", optional = true }
 axum = "0.8"
 analysis = { path = "../analysis" }
 index = { path = "../index" }

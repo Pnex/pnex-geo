@@ -184,6 +184,70 @@ pub fn parse(text: &str) -> Parsed {
     p
 }
 
+/// `controller/libpostal.js`: the libpostal parse as `parsed_text`, and the parts for `text_query`.
+/// `None` when the model is not loaded, the parse is empty, or a label comes twice (Pelias discards the parse).
+/// shortcut: no `RECAST_LABELS` (zoo) and no ISO2 to ISO3 country; add them if a test needs them.
+#[cfg(feature = "libpostal")]
+pub fn libpostal(text: &str) -> Option<(Parsed, Map<String, Value>)> {
+    let mut r = postal::parse(text)?;
+    if r.is_empty() || r.iter().enumerate().any(|(i, (l, _))| r[..i].iter().any(|(m, _)| m == l)) {
+        return None;
+    }
+    patch(&mut r);
+    const MAPPING: [(&str, &str); 13] = [
+        ("island", "island"), ("category", "category"), ("house", "query"), ("house_number", "housenumber"), ("road", "street"),
+        ("suburb", "neighbourhood"), ("city_district", "borough"), ("city", "city"), ("state_district", "county"),
+        ("state", "state"), ("postcode", "postalcode"), ("country", "country"), ("unit", "unit"),
+    ];
+    let mut t = Map::new();
+    for (l, v) in &r {
+        if let Some((_, k)) = MAPPING.iter().find(|(m, _)| m == l) {
+            t.insert((*k).into(), json!(v));
+        }
+    }
+    let get = |k: &str| t.get(k).and_then(Value::as_str).map(String::from);
+    let mut p = Parsed { housenumber: get("housenumber"), street: get("street"), postcode: get("postalcode"), ..Parsed::default() };
+    let mut admin: Vec<String> = ["neighbourhood", "borough", "city", "county", "state", "country"].iter().filter_map(|k| get(k)).collect();
+    // The name to search: the venue, else the street without a number, else the most granular Admin area.
+    p.name = match (get("query"), &p.street, &p.housenumber) {
+        (Some(q), _, _) => q,
+        (None, Some(st), None) => st.clone(),
+        (None, None, _) if !admin.is_empty() => admin.remove(0),
+        _ => String::new(),
+    };
+    p.admin = admin;
+    Some((p, t))
+}
+
+/// `patchBuggyResponses` of `controller/libpostal.js`.
+#[cfg(feature = "libpostal")]
+fn patch(r: &mut Vec<(String, String)>) {
+    if let [(l, v)] = r.as_mut_slice()
+        && !v.is_empty()
+        && v.chars().all(|c| c.is_ascii_digit())
+    {
+        *l = "house".into();
+        return;
+    }
+    const DIAGONALS: [&str; 4] = ["ne", "nw", "se", "sw"];
+    if r.len() > 1
+        && let Some(i) = r.iter().position(|(l, _)| l == "road")
+        && i + 1 < r.len()
+        && [&r[i].1, &r[i + 1].1].iter().any(|v| v.len() == 2 && DIAGONALS.contains(&v.to_lowercase().as_str()))
+    {
+        let next = r.remove(i + 1).1;
+        r[i].1 = format!("{} {next}", r[i].1);
+    }
+    if !r.iter().any(|(l, _)| l == "unit")
+        && let Some(i) = r.iter().position(|(l, _)| l == "house_number")
+        && let [unit, number] = r[i].1.trim().trim_matches('/').split('/').collect::<Vec<_>>().as_slice()
+    {
+        let (unit, number) = (unit.trim().to_owned(), number.trim().to_owned());
+        r[i].1 = number;
+        r.push(("unit".into(), unit));
+    }
+}
+
 impl Parsed {
     /// `clean.parsed_text` with the names of libpostal: `query`, `housenumber`, `street`, `postalcode`, `city`.
     /// shortcut: all the Admin words go to `city`; the Parser port will give each its placetype.
@@ -258,5 +322,18 @@ mod tests {
         let p = parse("12b Grote Markt");
         assert_eq!((p.housenumber.as_deref(), p.street.as_deref()), (Some("12b"), Some("Grote Markt")));
         assert_eq!(parse("Atomium").housenumber, None);
+    }
+}
+
+#[cfg(all(test, feature = "libpostal"))]
+mod libpostal_tests {
+    #[test]
+    fn patches() {
+        let mut r = vec![("house_number".to_string(), "7".to_string())];
+        super::patch(&mut r);
+        assert_eq!(r[0].0, "house");
+        let mut r = vec![("house_number".to_string(), "4/12".to_string()), ("road".to_string(), "main st".to_string()), ("suburb".to_string(), "ne".to_string())];
+        super::patch(&mut r);
+        assert_eq!(r, [("house_number", "12"), ("road", "main st ne"), ("unit", "4")].map(|(a, b)| (a.to_string(), b.to_string())));
     }
 }

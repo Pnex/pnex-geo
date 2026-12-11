@@ -3035,6 +3035,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "postal"
+version = "0.1.0"
+
+[[package]]
 name = "postcard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3786,6 +3790,7 @@ dependencies = [
  "index",
  "ingest",
  "isocountry",
+ "postal",
  "serde_json",
  "tokio",
  "tower-http",
