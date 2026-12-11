@@ -876,6 +876,245 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "Geocoding"
+        ],
+        "operationId": "searchPost",
+        "summary": "Places for a full text (POST, parameters in the query string)",
+        "description": "Gives the Places that match a name or an address, with the admin areas after the first comma. Each Feature has a `confidence` from 0 to 1.",
+        "parameters": [
+          {
+            "name": "text",
+            "in": "query",
+            "required": true,
+            "description": "The text to search.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "Rue de la Loi 16, Bruxelles"
+          },
+          {
+            "name": "focus.point.lat",
+            "in": "query",
+            "required": false,
+            "description": "Latitude of the focus point: the Places near it get a higher score.",
+            "schema": {
+              "type": "number"
+            },
+            "example": 50.8466
+          },
+          {
+            "name": "focus.point.lon",
+            "in": "query",
+            "required": false,
+            "description": "Longitude of the focus point.",
+            "schema": {
+              "type": "number"
+            },
+            "example": 4.3528
+          },
+          {
+            "name": "boundary.rect.min_lat",
+            "in": "query",
+            "required": false,
+            "description": "South edge of the rectangle that contains the results.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.rect.min_lon",
+            "in": "query",
+            "required": false,
+            "description": "West edge of the rectangle.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.rect.max_lat",
+            "in": "query",
+            "required": false,
+            "description": "North edge of the rectangle.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.rect.max_lon",
+            "in": "query",
+            "required": false,
+            "description": "East edge of the rectangle.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.circle.lat",
+            "in": "query",
+            "required": false,
+            "description": "Latitude of the center of the circle that contains the results.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.circle.lon",
+            "in": "query",
+            "required": false,
+            "description": "Longitude of the center of the circle.",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "boundary.circle.radius",
+            "in": "query",
+            "required": false,
+            "description": "Radius of the circle in km (default 50).",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "Number of Features.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 40,
+              "default": 10
+            }
+          },
+          {
+            "name": "layers",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated layers or aliases: `address`, `street`, `venue`, `locality`, `region`, `country`, `coarse`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "address,venue"
+          },
+          {
+            "name": "sources",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated sources or aliases: `openstreetmap` (`osm`), `openaddresses` (`oa`), `whosonfirst` (`wof`), `geonames` (`gn`).",
+            "schema": {
+              "type": "string"
+            },
+            "example": "osm,oa"
+          },
+          {
+            "name": "boundary.country",
+            "in": "query",
+            "required": false,
+            "description": "Only the Features of this country: ISO 3166-1 alpha-2 or alpha-3 code.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "BE"
+          },
+          {
+            "name": "boundary.gid",
+            "in": "query",
+            "required": false,
+            "description": "Only the Features inside this admin area, given by its gid.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "whosonfirst:locality:101748101"
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": false,
+            "description": "Language of the names and labels, as a BCP 47 tag (`fr`, `nl-BE`). It has priority over the `Accept-Language` header.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Features. Unknown parameters give `geocoding.warnings`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                },
+                "example": {
+                  "type": "FeatureCollection",
+                  "bbox": [
+                    4.353034,
+                    50.846751,
+                    4.353034,
+                    50.846751
+                  ],
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {
+                        "type": "Point",
+                        "coordinates": [
+                          4.353034,
+                          50.846751
+                        ]
+                      },
+                      "properties": {
+                        "gid": "openstreetmap:address:node/10599227016",
+                        "source": "openstreetmap",
+                        "layer": "address",
+                        "name": "Grand-Place - Grote Markt 26",
+                        "housenumber": "26",
+                        "street": "Grand-Place - Grote Markt",
+                        "locality": "Brussels",
+                        "region": "Brussels",
+                        "country": "Belgium",
+                        "country_a": "BEL",
+                        "label": "Grand-Place - Grote Markt 26, BU, Belgium",
+                        "distance": 0.024,
+                        "confidence": 0.8,
+                        "accuracy": "point"
+                      }
+                    }
+                  ],
+                  "geocoding": {
+                    "version": "0.2",
+                    "attribution": "http://localhost:4001/attribution",
+                    "query": {
+                      "point.lat": 50.8466,
+                      "point.lon": 4.3528,
+                      "size": 1
+                    },
+                    "engine": {
+                      "name": "Pelias",
+                      "author": "Mapzen",
+                      "version": "1.0"
+                    },
+                    "timestamp": 1796331525374
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is not valid. `features` is empty and `geocoding.errors` gives the reasons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/search/structured": {
@@ -1451,6 +1690,48 @@
             "description": "OK",
             "content": {
               "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "ready",
+        "summary": "Readiness: the state of each Component",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "metrics",
+        "summary": "Prometheus metrics: requests and time per route, documents per Partition",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
                 "schema": {
                   "type": "string"
                 }

@@ -59,7 +59,7 @@ impl Data {
 pub const OPENAPI: &str = include_str!("openapi.json");
 
 /// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
-pub const ROUTES: [&str; 11] = [
+pub const ROUTES: [&str; 13] = [
     "/v1/place",
     "/v1/reverse",
     "/health/live",
@@ -71,6 +71,8 @@ pub const ROUTES: [&str; 11] = [
     "/status",
     "/v1/attribution",
     "/v1",
+    "/health/ready",
+    "/metrics",
 ];
 
 /// `public/attribution.md` of `pelias/api` as HTML, for `/v1/attribution` and `/v1`.
@@ -84,13 +86,58 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[2], get(|| async { "ok" }))
         .route(ROUTES[3], get(|| async { ([(header::CONTENT_TYPE, "application/json")], OPENAPI) }))
         .route(ROUTES[4], get(autocomplete))
-        .route(ROUTES[5], get(search_route))
+        // Pelias reads the parameters of `POST /v1/search` from the query string too.
+        .route(ROUTES[5], get(search_route).post(search_route))
         .route(ROUTES[6], get(structured))
         .route(ROUTES[7], get(nearby))
         .route(ROUTES[8], get(|| async { "status: ok" }))
         .route(ROUTES[9], get(|| async { axum::response::Html(ATTRIBUTION) }))
         .route(ROUTES[10], get(|| async { axum::response::Html(ATTRIBUTION) }))
+        .route(ROUTES[11], get(ready))
+        .route(ROUTES[12], get(metrics))
+        .layer(axum::middleware::from_fn(count))
         .with_state(Arc::new(data))
+}
+
+/// Requests and time per route and status, for `/metrics`.
+static REQUESTS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<(String, u16), (u64, f64)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+async fn count(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let route = req.extensions().get::<axum::extract::MatchedPath>().map_or("other", |p| p.as_str()).to_owned();
+    let t = std::time::Instant::now();
+    let res = next.run(req).await;
+    let mut m = REQUESTS.lock().expect("metrics lock");
+    let e = m.entry((route, res.status().as_u16())).or_default();
+    e.0 += 1;
+    e.1 += t.elapsed().as_secs_f64();
+    res
+}
+
+/// Prometheus text. shortcut: the request metrics only; add the Cache metrics of `storage.md` §6.4 with the Cache.
+async fn metrics(State(data): State<Arc<Data>>) -> impl IntoResponse {
+    use std::fmt::Write as _;
+    let mut out = String::from("# TYPE geo_requests_total counter\n");
+    let m = REQUESTS.lock().expect("metrics lock").clone();
+    for ((route, status), (n, _)) in &m {
+        let _ = writeln!(out, "geo_requests_total{{route=\"{route}\",status=\"{status}\"}} {n}");
+    }
+    out.push_str("# TYPE geo_request_seconds_sum counter\n");
+    for ((route, status), (_, t)) in &m {
+        let _ = writeln!(out, "geo_request_seconds_sum{{route=\"{route}\",status=\"{status}\"}} {t:.6}");
+    }
+    out.push_str("# TYPE geo_index_documents gauge\n");
+    for (i, (reader, _)) in data.partitions.iter().enumerate() {
+        let _ = writeln!(out, "geo_index_documents{{partition=\"{i}\"}} {}", reader.searcher().num_docs());
+    }
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out)
+}
+
+/// `/health/ready`. All the Components load before the port opens, so a response means ready.
+/// shortcut: no per-Component readiness yet (D39); it comes with the load of the Artifact from S3.
+async fn ready(State(data): State<Arc<Data>>) -> impl IntoResponse {
+    let docs: Vec<u64> = data.partitions.iter().map(|(r, _)| r.searcher().num_docs()).collect();
+    Json(json!({ "status": "ready", "components": { "index": { "status": "ready", "documents": docs }, "admin": { "status": "ready", "areas": data.admin.areas().len() } } }))
 }
 
 /// `sanitizer/_ids.js`: the clean ids, or the errors.
