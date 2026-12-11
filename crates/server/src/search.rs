@@ -1,7 +1,6 @@
 //! The chain shared by `/v1/search`, `/v1/search/structured` and `/v1/autocomplete` in `routes/v1.js`:
 //! query of each Partition, merge by score, `dedupe`, `distance`, `changeLanguage` and the Features.
 
-use analysis::Analyzer;
 use index::search::{self, Geo};
 use index::tantivy::query::{BooleanQuery, Occur, Query};
 use index::tantivy::schema::Schema;
@@ -122,15 +121,6 @@ pub fn split_tokens(text: &str) -> (Vec<String>, Option<String>) {
     }
     let (last, complete) = words.split_last().expect("not empty");
     (complete.to_vec(), Some(last.clone()))
-}
-
-/// A word in a name or in an Admin area (`phrase_first_tokens_only` with `admin_multi_match_first`, simplified).
-pub fn word_in_name_or_admin(schema: &Schema, word: &str) -> Option<Box<dyn Query>> {
-    let mut any = vec![search::match_all(schema, "phrase_default", Analyzer::Query, word, 1.0)?];
-    for pt in index::PLACETYPES {
-        any.extend(search::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, word, 1.0));
-    }
-    search::any(any)
 }
 
 /// The parts of a search text. shortcut: a few rules in place of libpostal and the Parser (D9); port them next.

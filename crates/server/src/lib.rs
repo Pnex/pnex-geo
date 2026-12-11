@@ -47,7 +47,8 @@ impl Data {
 pub const OPENAPI: &str = include_str!("openapi.json");
 
 /// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
-pub const ROUTES: [&str; 6] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete", "/v1/search"];
+pub const ROUTES: [&str; 7] =
+    ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete", "/v1/search", "/v1/search/structured"];
 
 pub fn router(data: Data) -> Router {
     Router::new()
@@ -57,6 +58,7 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[3], get(|| async { ([(header::CONTENT_TYPE, "application/json")], OPENAPI) }))
         .route(ROUTES[4], get(autocomplete))
         .route(ROUTES[5], get(search_route))
+        .route(ROUTES[6], get(structured))
         .with_state(Arc::new(data))
 }
 
@@ -235,8 +237,8 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 }
 
 /// The `/v1/autocomplete` chain of `routes/v1.js`, with the query of `query/autocomplete.js`, simplified:
-/// each complete word must match the name or an Admin area, and the last word must match the start of a word
-/// of the name (edge n-gram, boost 100) or of an Admin area. No Parser yet.
+/// the complete words must be a phrase of the name, and the last word must match the start of a word of the
+/// name (edge n-gram, boost 100) or of an Admin area. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let s = sanitize::search(&q, header, &data.types, &[]);
@@ -246,8 +248,16 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let (complete, last) = search::split_tokens(text);
         let geo = search::geo(&s.clean, 15.0, 3.0, 50.0);
         let places = search::places(&data, &s.clean, &geo, |schema| {
-            let mut scoring: Vec<Option<Box<dyn index::tantivy::query::Query>>> =
-                complete.iter().map(|w| search::word_in_name_or_admin(schema, w)).collect();
+            // `phrase_first_tokens_only`: the complete words are a phrase of the name.
+            // With a house number and a street (the Parser of Pelias), the address fields in place of the name.
+            let mut scoring = Vec::new();
+            let head = search::parse(&complete.join(" "));
+            if let (Some(street), Some(number)) = (&head.street, &head.housenumber) {
+                scoring.push(index::search::match_all(schema, "address_street", analysis::Analyzer::Query, street, 1.0));
+                scoring.push(index::search::match_all(schema, "address_number", analysis::Analyzer::Housenumber, number, 2.0));
+            } else if !complete.is_empty() {
+                scoring.push(index::search::phrase(schema, "phrase_default", analysis::Analyzer::Query, &complete.join(" "), 3, 1.0));
+            }
             if let Some(last) = &last {
                 let mut any = vec![index::search::match_all(schema, "name_default", analysis::Analyzer::Query, last, 100.0)?];
                 for pt in index::PLACETYPES {
@@ -274,6 +284,130 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let parsed = search::parse(&text);
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
         let hits = search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &parsed));
+        let confidence = search::confidences(&parsed, &text, &hits);
+        let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
+        features = search::features(&data, &s.clean, &places, |i, f| {
+            f["properties"]["confidence"] = index::place::js_numbers(&json!(confidence[i]));
+        });
+    }
+    envelope(&headers, s.clean, s.warnings, s.errors, features)
+}
+
+/// `_synthesize_analysis.js`: the structured parameters and their name in `parsed_text`, from the most specific.
+const STRUCTURED: [(&str, &str); 9] = [
+    ("venue", "query"),
+    ("address", "address"),
+    ("neighbourhood", "neighbourhood"),
+    ("borough", "borough"),
+    ("locality", "city"),
+    ("county", "county"),
+    ("region", "state"),
+    ("postalcode", "postalcode"),
+    ("country", "country"),
+];
+
+/// The placetypes that each structured Admin parameter matches.
+fn structured_placetypes(param: &str) -> &'static [&'static str] {
+    match param {
+        "neighbourhood" => &["neighbourhood", "macrohood"],
+        "borough" => &["borough"],
+        "locality" => &["locality", "localadmin"],
+        "county" => &["county", "macrocounty"],
+        "region" => &["region", "macroregion"],
+        "country" => &["country", "dependency"],
+        _ => &[],
+    }
+}
+
+/// The `/v1/search/structured` chain, simplified as `/v1/search`. The search sanitizers check the common
+/// parameters, with the structured parameters joined as `text`.
+async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
+    let mut parsed_text = Map::new();
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    for (param, name) in STRUCTURED {
+        if let Some((_, v)) = q.iter().find(|(k, v)| k == param && !v.trim().is_empty()) {
+            let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+            parsed_text.insert(name.into(), json!(v));
+            fields.push((param, v));
+        }
+    }
+    let mut rest: Vec<(String, String)> = q.iter().filter(|(k, _)| !STRUCTURED.iter().any(|(p, _)| p == k)).cloned().collect();
+    rest.push(("text".into(), fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")));
+    let mut s = sanitize::search(&rest, header, &data.types, &[]);
+    s.clean.remove("text");
+    if fields.is_empty() {
+        s.errors.retain(|e| !e.contains("'text'"));
+        let names: Vec<&str> = STRUCTURED.iter().map(|f| f.0).collect();
+        s.errors.push(format!("at least one of the following fields is required: {}", names.join(", ")));
+    } else {
+        s.clean.insert("parsed_text".into(), Value::Object(parsed_text));
+    }
+    let mut features = Vec::new();
+    if s.errors.is_empty() {
+        let get = |k: &str| fields.iter().find(|f| f.0 == k).map(|f| f.1.clone());
+        let mut parsed = match (get("venue"), get("address")) {
+            (_, Some(a)) => search::parse(&a),
+            (Some(v), None) => search::parse(&v.replace(',', " ")),
+            (None, None) => search::Parsed::default(),
+        };
+        parsed.postcode = get("postalcode");
+        let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
+        // With no venue and no address, the result is the most specific Admin area (`trimByGranularityStructured`).
+        let layers: Vec<String> = if parsed.name.is_empty() {
+            fields.iter().find_map(|f| Some(structured_placetypes(f.0)).filter(|l| !l.is_empty())).unwrap_or(&[]).iter().map(|l| l.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        let hits = search::places(&data, &s.clean, &geo, |schema| {
+            use analysis::Analyzer;
+            use index::search as iq;
+            let mut scoring = Vec::new();
+            let mut filters = search::filters(&data, schema, &s.clean);
+            if !parsed.name.is_empty() {
+                let Some(q) = text_query(&data, schema, &Map::new(), &parsed) else { return None };
+                scoring.push(Some(q));
+            }
+            for (param, value) in &fields {
+                let pts = structured_placetypes(param);
+                if pts.is_empty() {
+                    continue;
+                }
+                let code = *param == "country" && (2..=3).contains(&value.len());
+                let ids: Vec<String> = data
+                    .admin
+                    .areas()
+                    .iter()
+                    .filter(|a| code && a.placetype == "country" && a.abbr.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(value)))
+                    .map(|a| a.id.to_string())
+                    .collect();
+                if !ids.is_empty() {
+                    filters.push(index::reverse::parent_country(schema, &ids));
+                    continue;
+                }
+                let mut any: Vec<_> = pts.iter().filter_map(|pt| iq::phrase(schema, &format!("parent_{pt}"), Analyzer::Admin, value, 0, 1.0)).collect();
+                if parsed.name.is_empty() && pts.iter().any(|pt| layers.iter().any(|l| l == pt)) {
+                    // The Admin area itself: its name.
+                    any.extend(iq::phrase(schema, "phrase_default", Analyzer::Query, value, 0, 1.0));
+                }
+                scoring.push(iq::any(any));
+            }
+            if !layers.is_empty() {
+                filters.push(iq::terms(schema, "layer", &layers)?);
+            }
+            let should: Vec<_> = parsed
+                .postcode
+                .iter()
+                .flat_map(|z| [iq::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), iq::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
+                .flatten()
+                .collect();
+            if scoring.is_empty() {
+                // Only a postcode or a country code: the filters and the optional clauses.
+                scoring.push(Some(Box::new(index::tantivy::query::AllQuery)));
+            }
+            search::query(scoring, should, filters)
+        });
+        let text = fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ");
         let confidence = search::confidences(&parsed, &text, &hits);
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |i, f| {
