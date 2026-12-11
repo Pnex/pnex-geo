@@ -128,21 +128,6 @@ pub fn key(name: &str) -> String {
     analysis::analyze(analysis::Analyzer::Query, name).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ")
 }
 
-/// The Admin areas named in `text` (all the windows of 1 to 4 words, in all the languages), as a `should` clause on
-/// `parent_<placetype>_id` (a simple form of the Coarse geocoder, D32).
-pub fn admin_ids(data: &Data, schema: &Schema, text: &str, boost: f32) -> Option<Box<dyn Query>> {
-    let words: Vec<String> = key(text).split(' ').filter(|w| !w.is_empty()).map(String::from).collect();
-    let mut clauses: Vec<Box<dyn Query>> = Vec::new();
-    for len in 1..=words.len().min(4) {
-        for w in words.windows(len) {
-            for (pt, id) in data.admin_names.get(&w.join(" ")).into_iter().flatten() {
-                clauses.extend(search::terms(schema, &format!("parent_{pt}_id"), &[id.to_string()]));
-            }
-        }
-    }
-    search::any(clauses).map(|q| Box::new(index::tantivy::query::BoostQuery::new(q, boost)) as Box<dyn Query>)
-}
-
 /// The parts of a search text. shortcut: a few rules in place of libpostal and the Parser (D9); port them next.
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {
@@ -232,31 +217,6 @@ fn patch(r: &mut Vec<(String, String)>) {
         let (unit, number) = (unit.trim().to_owned(), number.trim().to_owned());
         r[i].1 = number;
         r.push(("unit".into(), unit));
-    }
-}
-
-impl Parsed {
-    /// `clean.parsed_text` with the names of libpostal: `query`, `housenumber`, `street`, `postalcode`, `city`.
-    /// shortcut: all the Admin words go to `city`; the Parser port will give each its placetype.
-    pub fn json(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        match (&self.housenumber, &self.street) {
-            (Some(h), Some(st)) => {
-                m.insert("housenumber".into(), json!(h));
-                m.insert("street".into(), json!(st));
-            }
-            _ if !self.name.is_empty() => {
-                m.insert("query".into(), json!(self.name));
-            }
-            _ => {}
-        }
-        if let Some(z) = &self.postcode {
-            m.insert("postalcode".into(), json!(z));
-        }
-        if !self.admin.is_empty() {
-            m.insert("city".into(), json!(self.admin.join(" ")));
-        }
-        m
     }
 }
 

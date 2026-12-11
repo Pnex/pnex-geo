@@ -17,6 +17,7 @@ use targets::TypeMapping;
 
 pub mod dedupe;
 pub mod fallback;
+pub mod pelias_parser;
 pub mod sanitize;
 pub mod search;
 pub mod targets;
@@ -416,9 +417,23 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let (hits, parsed_text) = match hits {
             Some(h) => (h, libpostal_text.unwrap_or_default()),
             None => {
+                // shortcut: `search::parse` in place of the Parser (`_text_pelias_parser`) until its port is ready.
                 let p = search::parse(&text);
-                let t = p.json();
-                (search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &p)), t)
+                let mut t = Map::new();
+                let subject = match (&p.housenumber, &p.street) {
+                    (Some(h), Some(st)) => format!("{h} {st}"),
+                    _ => p.name.clone(),
+                };
+                t.insert("subject".into(), json!(subject));
+                for (k, v) in [("housenumber", &p.housenumber), ("street", &p.street), ("postcode", &p.postcode)] {
+                    if let Some(v) = v {
+                        t.insert(k.into(), json!(v));
+                    }
+                }
+                if !p.admin.is_empty() {
+                    t.insert("admin".into(), json!(p.admin.join(", ")));
+                }
+                (search::places(&data, &s.clean, &geo, |schema| pelias_parser::query(&data, schema, &s.clean, &t, &text)), t)
             }
         };
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
@@ -508,40 +523,6 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
         s.clean.insert("parsed_text".into(), Value::Object(t));
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
-}
-
-/// The query of a parsed text: the address (street, then house number) or the name, then the Admin words.
-fn text_query(data: &Data, schema: &Schema, clean: &Map<String, Value>, p: &search::Parsed) -> Option<Box<dyn index::tantivy::query::Query>> {
-    use analysis::Analyzer;
-    use index::search as q;
-    let mut scoring = Vec::new();
-    match (&p.street, &p.housenumber) {
-        (Some(street), Some(number)) => {
-            // An address, or a venue with this name (`12 Monkeys`).
-            let address = search::query(
-                vec![q::match_all(schema, "address_street", Analyzer::Query, street, 1.0), q::match_all(schema, "address_number", Analyzer::Housenumber, number, 2.0)],
-                Vec::new(),
-                Vec::new(),
-            );
-            scoring.push(q::any(address.into_iter().chain(q::phrase(schema, "phrase_default", Analyzer::Query, &p.name, 3, 1.0)).collect()));
-        }
-        _ => scoring.push(q::phrase(schema, "phrase_default", Analyzer::Query, &p.name, 3, 1.0)),
-    }
-    // The Admin words add to the score. shortcut: optional, because the Hierarchy keeps one name per Admin area
-    // ("Brussels" and not "Bruxelles"); make them required when the Hierarchy has the names per language.
-    let mut should: Vec<_> = p
-        .admin
-        .iter()
-        .filter_map(|w| q::any(index::PLACETYPES.iter().filter_map(|pt| q::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, w, 1.0)).collect()))
-        .collect();
-    should.extend(search::admin_ids(data, schema, &p.admin.join(" "), 5.0));
-    should.extend(
-        p.postcode
-            .iter()
-            .flat_map(|z| [q::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), q::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
-            .flatten(),
-    );
-    search::query(scoring, should, search::filters(data, schema, clean))
 }
 
 /// `controller/coarse_reverse.js` with the lookup of `pelias/pip-service`: one WOF Place for the most granular

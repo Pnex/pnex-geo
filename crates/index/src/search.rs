@@ -51,6 +51,35 @@ pub fn phrase(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, slop
     Some(Box::new(BoostQuery::new(q, boost)))
 }
 
+/// The Elasticsearch `match` query: one clause per token position (the synonyms of a position are one clause), and
+/// `required(n)` of the n clauses must match (`minimum_should_match`).
+pub fn match_min(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, required: fn(usize) -> usize, boost: f32) -> Option<Box<dyn Query>> {
+    let mut positions: Vec<(usize, Vec<Box<dyn Query>>)> = Vec::new();
+    for (p, w) in tokens(analyzer, text) {
+        let q: Box<dyn Query> = Box::new(TermQuery::new(term(schema, field, &w)?, IndexRecordOption::WithFreqs));
+        match positions.iter_mut().find(|(x, _)| *x == p) {
+            Some((_, v)) => v.push(q),
+            None => positions.push((p, vec![q])),
+        }
+    }
+    let n = positions.len();
+    if n == 0 {
+        return None;
+    }
+    let clauses: Vec<(Occur, Box<dyn Query>)> = positions.into_iter().filter_map(|(_, v)| any(v)).map(|q| (Occur::Should, q)).collect();
+    let q = BooleanQuery::with_minimum_required_clauses(clauses, required(n).max(1));
+    Some(Box::new(BoostQuery::new(Box::new(q), boost)))
+}
+
+/// `minimum_should_match: '1<-1 3<-25%'` of `match:main`: all of 1 clause, one less for 2 or 3, 25 % less above.
+pub fn pelias_main(n: usize) -> usize {
+    match n {
+        0 | 1 => n,
+        2 | 3 => n - 1,
+        _ => n - n / 4,
+    }
+}
+
 /// One of the queries must match (`multi_match` of type `best_fields` or `cross_fields`, simplified).
 pub fn any(queries: Vec<Box<dyn Query>>) -> Option<Box<dyn Query>> {
     if queries.is_empty() {
