@@ -2,7 +2,6 @@
 //! (`docs/architecture/run.md` §3.1, D31). The routes build their clauses with these functions.
 
 use analysis::Analyzer;
-use tantivy::collector::TopDocs;
 use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, EnableScoring, Explanation, Scorer, Occur, Query, TermQuery, Weight};
 use tantivy::schema::{Field, IndexRecordOption, Schema};
 use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, SegmentReader, TERMINATED, Term};
@@ -283,61 +282,125 @@ pub fn km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 /// A document out of `rect` or `circle` gets `-inf` and the caller drops it.
 /// `stats` gives the BM25 statistics, as `Global` for all the Partitions.
 pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize, stats: &dyn Bm25StatisticsProvider) -> tantivy::Result<Vec<(f32, DocAddress)>> {
-    let g = geo.clone();
-    let collector = TopDocs::with_limit(size).tweak_score(move |segment: &tantivy::SegmentReader| {
-        let ff = segment.fast_fields();
-        let col = |n: &str| ff.u64(n).ok().map(|c| c.first_or_default_col(0));
-        let (pop, popu) = (col("popularity"), col("population"));
-        let (lat, lon) = (ff.f64("lat").ok().map(|c| c.first_or_default_col(0.0)), ff.f64("lon").ok().map(|c| c.first_or_default_col(0.0)));
-        // The term ords of `address` and `street` in the `layer` column of this segment.
-        let layers = ff.str("layer").ok().flatten().map(|c| {
-            let ords: Vec<u64> = ["address", "street"].iter().filter_map(|l| c.dictionary().term_ord(l).ok().flatten()).collect();
-            let (_, column) = c.into_parts();
-            (column, ords)
-        });
-        let g = g.clone();
-        move |doc: tantivy::DocId, score: tantivy::Score| {
-            let (y, x) = (lat.as_ref().map_or(0.0, |c| c.get_val(doc)), lon.as_ref().map_or(0.0, |c| c.get_val(doc)));
-            if let Some([s, w, n, e]) = g.rect
-                && !(y >= s && y <= n && x >= w && x <= e)
-            {
-                return f32::NEG_INFINITY;
-            }
-            if let Some((cy, cx, r)) = g.circle
-                && km(cy, cx, y, x) > r
-            {
-                return f32::NEG_INFINITY;
-            }
-            if let (Some((fy, fx, _)), Some(max), Some((column, ords))) = (g.focus, g.near_focus_km, &layers)
-                && column.first(doc).is_some_and(|o| ords.contains(&o))
-                && km(fy, fx, y, x) > max
-            {
-                return f32::NEG_INFINITY;
-            }
-            // `field_value_factor` with `missing: 1`: the Index keeps 0 for an absent value.
-            let log1p = |c: &Option<std::sync::Arc<dyn tantivy::columnar::ColumnValues<u64>>>| ((1 + c.as_ref().map_or(0, |c| c.get_val(doc)).max(1)) as f32).log10();
-            let decay = g.focus.map(|(fy, fx, w)| (w, 0.5f32.powf((km(fy, fx, y, x) / 50.0) as f32)));
-            match g.combine {
-                Combine::Sum => {
-                    let mut s = score + log1p(&pop).min(20.0) + (g.population_weight * log1p(&popu)).min(20.0);
-                    if let Some((w, d)) = decay {
-                        s += w * d;
-                    }
-                    s
+    // The order of `TopDocs`: the best score first, then the lowest document. A document only enters with a score
+    // above the current `size`-th one, and its text score must reach the bound of `max_score` for that.
+    let weight = query.weight(EnableScoring::enabled_from_statistics_provider(stats, searcher))?;
+    let (mut found, mut best): (Vec<(f32, DocAddress)>, std::collections::BinaryHeap<std::cmp::Reverse<Ordered>>) = Default::default();
+    for (ord, segment) in searcher.segment_readers().iter().enumerate() {
+        let (tweak, max_score) = tweaker(segment, geo);
+        // The lowest text score that can still give a final score above `kth`, less a margin for the rounding.
+        let threshold = |kth: Option<f32>| kth.map_or(f32::NEG_INFINITY, |k| { let t = min_text_score(&max_score, k); t - 1e-3 * t.abs().max(1.0) });
+        let start = threshold(if best.len() == size { best.peek().map(|r| r.0.0) } else { None });
+        weight.for_each_pruning(start, segment, &mut |doc, score| {
+            let f = tweak(doc, score);
+            if f.is_finite() && (best.len() < size || best.peek().is_some_and(|r| f > r.0.0)) {
+                found.push((f, DocAddress::new(ord as u32, doc)));
+                best.push(std::cmp::Reverse(Ordered(f)));
+                if best.len() > size {
+                    best.pop();
                 }
-                Combine::FocusProduct => score * decay.map_or(1.0, |(w, d)| w * d),
-                Combine::AvgProduct => {
-                    let (mut sum, mut weights) = (log1p(&pop) + g.population_weight * log1p(&popu), 1.0 + g.population_weight);
-                    if let Some((w, d)) = decay {
-                        sum += w * d;
-                        weights += w;
-                    }
-                    score * (sum / weights).min(20.0)
+            }
+            threshold(if best.len() == size { best.peek().map(|r| r.0.0) } else { None })
+        })?;
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.truncate(size);
+    Ok(found)
+}
+
+#[derive(PartialEq, PartialOrd)]
+struct Ordered(f32);
+
+impl Eq for Ordered {}
+
+impl Ord for Ordered {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+/// The highest final score of a document with the text score `s`: the functions at their highest value in the
+/// segment (the largest popularity and population, a distance of 0).
+struct MaxScore {
+    combine: Combine,
+    add: f32,
+    times: f32,
+}
+
+/// The lowest text score whose final score can be above `kth`.
+fn min_text_score(m: &MaxScore, kth: f32) -> f32 {
+    match m.combine {
+        Combine::Sum => kth - m.add,
+        Combine::FocusProduct | Combine::AvgProduct if m.times > 0.0 => kth / m.times,
+        _ => f32::NEG_INFINITY,
+    }
+}
+
+/// The final score of a document of `segment` from its text score, and its highest value.
+fn tweaker(segment: &SegmentReader, g: &Geo) -> (impl Fn(DocId, Score) -> Score, MaxScore) {
+    let ff = segment.fast_fields();
+    let col = |n: &str| ff.u64(n).ok().map(|c| c.first_or_default_col(0));
+    let (pop, popu) = (col("popularity"), col("population"));
+    let max_log1p = |c: &Option<std::sync::Arc<dyn tantivy::columnar::ColumnValues<u64>>>| ((1 + c.as_ref().map_or(0, |c| c.max_value()).max(1)) as f32).log10();
+    let (l1, l2) = (max_log1p(&pop), max_log1p(&popu));
+    let w = g.focus.map_or(0.0, |f| f.2);
+    let max_score = match g.combine {
+        Combine::Sum => MaxScore { combine: Combine::Sum, add: l1.min(20.0) + (g.population_weight * l2).min(20.0) + w, times: 1.0 },
+        Combine::FocusProduct => MaxScore { combine: Combine::FocusProduct, add: 0.0, times: if g.focus.is_some() { w } else { 1.0 } },
+        Combine::AvgProduct => MaxScore { combine: Combine::AvgProduct, add: 0.0, times: ((l1 + g.population_weight * l2 + w) / (1.0 + g.population_weight + w)).min(20.0) },
+    };
+    let ff = segment.fast_fields();
+    let col = |n: &str| ff.u64(n).ok().map(|c| c.first_or_default_col(0));
+    let (pop, popu) = (col("popularity"), col("population"));
+    let (lat, lon) = (ff.f64("lat").ok().map(|c| c.first_or_default_col(0.0)), ff.f64("lon").ok().map(|c| c.first_or_default_col(0.0)));
+    // The term ords of `address` and `street` in the `layer` column of this segment.
+    let layers = ff.str("layer").ok().flatten().map(|c| {
+        let ords: Vec<u64> = ["address", "street"].iter().filter_map(|l| c.dictionary().term_ord(l).ok().flatten()).collect();
+        let (_, column) = c.into_parts();
+        (column, ords)
+    });
+    let g = g.clone();
+    let tweak = move |doc: tantivy::DocId, score: tantivy::Score| {
+        let (y, x) = (lat.as_ref().map_or(0.0, |c| c.get_val(doc)), lon.as_ref().map_or(0.0, |c| c.get_val(doc)));
+        if let Some([s, w, n, e]) = g.rect
+            && !(y >= s && y <= n && x >= w && x <= e)
+        {
+            return f32::NEG_INFINITY;
+        }
+        if let Some((cy, cx, r)) = g.circle
+            && km(cy, cx, y, x) > r
+        {
+            return f32::NEG_INFINITY;
+        }
+        if let (Some((fy, fx, _)), Some(max), Some((column, ords))) = (g.focus, g.near_focus_km, &layers)
+            && column.first(doc).is_some_and(|o| ords.contains(&o))
+            && km(fy, fx, y, x) > max
+        {
+            return f32::NEG_INFINITY;
+        }
+        // `field_value_factor` with `missing: 1`: the Index keeps 0 for an absent value.
+        let log1p = |c: &Option<std::sync::Arc<dyn tantivy::columnar::ColumnValues<u64>>>| ((1 + c.as_ref().map_or(0, |c| c.get_val(doc)).max(1)) as f32).log10();
+        let decay = g.focus.map(|(fy, fx, w)| (w, 0.5f32.powf((km(fy, fx, y, x) / 50.0) as f32)));
+        match g.combine {
+            Combine::Sum => {
+                let mut s = score + log1p(&pop).min(20.0) + (g.population_weight * log1p(&popu)).min(20.0);
+                if let Some((w, d)) = decay {
+                    s += w * d;
                 }
+                s
+            }
+            Combine::FocusProduct => score * decay.map_or(1.0, |(w, d)| w * d),
+            Combine::AvgProduct => {
+                let (mut sum, mut weights) = (log1p(&pop) + g.population_weight * log1p(&popu), 1.0 + g.population_weight);
+                if let Some((w, d)) = decay {
+                    sum += w * d;
+                    weights += w;
+                }
+                score * (sum / weights).min(20.0)
             }
         }
-    });
-    Ok(searcher.search_with_statistics_provider(query, &collector, stats)?.into_iter().filter(|(s, _)| s.is_finite()).collect())
+    };
+    (tweak, max_score)
 }
 
 /// The BM25 statistics of all the Partitions together, as one Elasticsearch index with `dfs_query_then_fetch`.
