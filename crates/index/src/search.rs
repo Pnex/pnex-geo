@@ -31,18 +31,18 @@ pub fn match_all(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, b
 
 /// `match_phrase` with `slop`: one term, or a phrase of all the tokens.
 pub fn phrase(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, slop: u32, boost: f32) -> Option<Box<dyn Query>> {
-    let t = tokens(analyzer, text);
-    let q: Box<dyn Query> = match t.as_slice() {
-        [] => return None,
-        [(_, w)] => Box::new(TermQuery::new(term(schema, field, w)?, IndexRecordOption::WithFreqs)),
+    // Tokens at the same position (synonyms of the query) keep the first one.
+    let mut terms: Vec<(usize, Term)> = Vec::new();
+    for (p, w) in tokens(analyzer, text) {
+        if !terms.iter().any(|(q, _)| *q == p) {
+            terms.push((p, term(schema, field, &w)?));
+        }
+    }
+    // A PhraseQuery panics with fewer than 2 terms.
+    let q: Box<dyn Query> = match terms.len() {
+        0 => return None,
+        1 => Box::new(TermQuery::new(terms.pop()?.1, IndexRecordOption::WithFreqs)),
         _ => {
-            // Tokens at the same position (synonyms of the query) keep the first one.
-            let mut terms: Vec<(usize, Term)> = Vec::new();
-            for (p, w) in &t {
-                if !terms.iter().any(|(q, _)| q == p) {
-                    terms.push((*p, term(schema, field, w)?));
-                }
-            }
             let mut q = PhraseQuery::new_with_offset(terms);
             q.set_slop(slop);
             Box::new(q)
@@ -145,5 +145,18 @@ mod tests {
         assert!(phrase(&schema, "phrase_default", Analyzer::Query, "Grand Place", 3, 1.0).is_some());
         assert!(phrase(&schema, "nope", Analyzer::Query, "Grand Place", 3, 1.0).is_none());
         assert!(match_all(&schema, "phrase_default", Analyzer::Query, " ", 1.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod single_position {
+    use super::*;
+
+    #[test]
+    fn synonyms_at_one_position_give_no_phrase_panic() {
+        let schema = crate::schema(&["default"]);
+        // "dr" gives "doktor" and "dr" at position 0 with the Admin synonyms.
+        assert!(tokens(Analyzer::Admin, "dr").len() > 1);
+        assert!(phrase(&schema, "parent_locality", Analyzer::Admin, "dr", 0, 1.0).is_some());
     }
 }

@@ -3781,6 +3781,7 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "admin",
+ "analysis",
  "axum",
  "index",
  "ingest",
@@ -4407,6 +4408,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 

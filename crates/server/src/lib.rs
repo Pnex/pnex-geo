@@ -96,6 +96,7 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[11], get(ready))
         .route(ROUTES[12], get(metrics))
         .layer(axum::middleware::from_fn(count))
+        .layer(tower_http::catch_panic::CatchPanicLayer::new())
         .with_state(Arc::new(data))
 }
 
