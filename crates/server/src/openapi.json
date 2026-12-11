@@ -1192,6 +1192,273 @@
           }
         }
       }
+    },
+    "/v1/nearby": {
+      "get": {
+        "tags": [
+          "Geocoding"
+        ],
+        "operationId": "nearby",
+        "summary": "Places near a point, by category",
+        "description": "Gives the addresses, streets and venues near the point, the nearest first, with an optional `categories` filter. There is no coarse reverse.",
+        "parameters": [
+          {
+            "name": "point.lat",
+            "in": "query",
+            "required": true,
+            "description": "Latitude of the point, in degrees (WGS 84).",
+            "schema": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "example": 50.8466
+          },
+          {
+            "name": "point.lon",
+            "in": "query",
+            "required": true,
+            "description": "Longitude of the point, in degrees (WGS 84).",
+            "schema": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            },
+            "example": 4.3528
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "Number of Features.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 40,
+              "default": 10
+            }
+          },
+          {
+            "name": "layers",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated layers or aliases: `address`, `street`, `venue`, `locality`, `region`, `country`, `coarse`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "address,venue"
+          },
+          {
+            "name": "sources",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated sources or aliases: `openstreetmap` (`osm`), `openaddresses` (`oa`), `whosonfirst` (`wof`), `geonames` (`gn`).",
+            "schema": {
+              "type": "string"
+            },
+            "example": "osm,oa"
+          },
+          {
+            "name": "boundary.circle.radius",
+            "in": "query",
+            "required": false,
+            "description": "Search radius in km.",
+            "schema": {
+              "type": "number",
+              "minimum": 1e-05,
+              "maximum": 5,
+              "default": 1
+            }
+          },
+          {
+            "name": "boundary.country",
+            "in": "query",
+            "required": false,
+            "description": "Only the Features of this country: ISO 3166-1 alpha-2 or alpha-3 code.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "BE"
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "required": false,
+            "description": "Language of the names and labels, as a BCP 47 tag (`fr`, `nl-BE`). It has priority over the `Accept-Language` header.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr"
+          },
+          {
+            "name": "Accept-Language",
+            "in": "header",
+            "required": false,
+            "description": "Language of the names and labels when `lang` is absent.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "fr-BE,fr;q=0.9"
+          },
+          {
+            "name": "debug",
+            "in": "query",
+            "required": false,
+            "description": "Accepted for Pelias compatibility. It has no effect.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "categories",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated categories, for example `food,transport`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "food"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Features. Unknown parameters give `geocoding.warnings`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                },
+                "example": {
+                  "type": "FeatureCollection",
+                  "bbox": [
+                    4.353034,
+                    50.846751,
+                    4.353034,
+                    50.846751
+                  ],
+                  "features": [
+                    {
+                      "type": "Feature",
+                      "geometry": {
+                        "type": "Point",
+                        "coordinates": [
+                          4.353034,
+                          50.846751
+                        ]
+                      },
+                      "properties": {
+                        "gid": "openstreetmap:address:node/10599227016",
+                        "source": "openstreetmap",
+                        "layer": "address",
+                        "name": "Grand-Place - Grote Markt 26",
+                        "housenumber": "26",
+                        "street": "Grand-Place - Grote Markt",
+                        "locality": "Brussels",
+                        "region": "Brussels",
+                        "country": "Belgium",
+                        "country_a": "BEL",
+                        "label": "Grand-Place - Grote Markt 26, BU, Belgium",
+                        "distance": 0.024,
+                        "confidence": 0.8,
+                        "accuracy": "point"
+                      }
+                    }
+                  ],
+                  "geocoding": {
+                    "version": "0.2",
+                    "attribution": "http://localhost:4001/attribution",
+                    "query": {
+                      "point.lat": 50.8466,
+                      "point.lon": 4.3528,
+                      "size": 1
+                    },
+                    "engine": {
+                      "name": "Pelias",
+                      "author": "Mapzen",
+                      "version": "1.0"
+                    },
+                    "timestamp": 1796331525374
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is not valid. `features` is empty and `geocoding.errors` gives the reasons.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureCollection"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/status": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "status",
+        "summary": "Liveness, as Pelias",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "status: ok"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/attribution": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "attribution",
+        "summary": "The credits of the code and of the data",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "index",
+        "summary": "The home page of the API, with the credits",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

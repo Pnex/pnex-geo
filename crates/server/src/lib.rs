@@ -47,8 +47,23 @@ impl Data {
 pub const OPENAPI: &str = include_str!("openapi.json");
 
 /// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
-pub const ROUTES: [&str; 7] =
-    ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete", "/v1/search", "/v1/search/structured"];
+pub const ROUTES: [&str; 11] = [
+    "/v1/place",
+    "/v1/reverse",
+    "/health/live",
+    "/v1/openapi.json",
+    "/v1/autocomplete",
+    "/v1/search",
+    "/v1/search/structured",
+    "/v1/nearby",
+    "/status",
+    "/v1/attribution",
+    "/v1",
+];
+
+/// `public/attribution.md` of `pelias/api` as HTML, for `/v1/attribution` and `/v1`.
+/// shortcut: one fixed list of sources; build it from the Artifact manifest when the manifest exists.
+const ATTRIBUTION: &str = include_str!("attribution.html");
 
 pub fn router(data: Data) -> Router {
     Router::new()
@@ -59,6 +74,10 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[4], get(autocomplete))
         .route(ROUTES[5], get(search_route))
         .route(ROUTES[6], get(structured))
+        .route(ROUTES[7], get(nearby))
+        .route(ROUTES[8], get(|| async { "status: ok" }))
+        .route(ROUTES[9], get(|| async { axum::response::Html(ATTRIBUTION) }))
+        .route(ROUTES[10], get(|| async { axum::response::Html(ATTRIBUTION) }))
         .with_state(Arc::new(data))
 }
 
@@ -159,8 +178,21 @@ fn envelope(headers: &HeaderMap, query: Map<String, Value>, warnings: Vec<String
 
 /// The `/v1/reverse` chain of `routes/v1.js`.
 async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    reverse_chain(&data, &headers, &q, false)
+}
+
+/// The `/v1/nearby` chain: the reverse query with `categories`, and no coarse reverse.
+async fn nearby(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    reverse_chain(&data, &headers, &q, true)
+}
+
+fn reverse_chain(data: &Data, headers: &HeaderMap, q: &[(String, String)], nearby: bool) -> (StatusCode, Json<Value>) {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let s = sanitize::reverse(&q, header, &data.types, &[]);
+    let rest: Vec<(String, String)> = q.iter().filter(|(k, _)| !(nearby && k == "categories")).cloned().collect();
+    let mut s = sanitize::reverse(&rest, header, &data.types, &[]);
+    if nearby {
+        sanitize::categories(q.iter().find(|(k, _)| k == "categories").map(|(_, v)| v.as_str()), &mut s);
+    }
     let mut warnings = s.warnings.clone();
     let mut features = Vec::new();
     if s.errors.is_empty() {
@@ -197,6 +229,10 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
                 if let Some(gid) = s.clean.get("boundary.gid").and_then(Value::as_str) {
                     filters.push(index::reverse::parent_id(schema, gid));
                 }
+                let categories = search::strings(&s.clean, "categories");
+                if !categories.is_empty() {
+                    filters.push(index::search::terms(schema, "category", &categories).unwrap_or_else(|| Box::new(index::tantivy::query::EmptyQuery)));
+                }
                 for (d, a) in index::reverse::nearby(&searcher, schema, lat, lon, radius, &layers, &sources, &filters, query_size).unwrap_or_default() {
                     if let Ok(p) = index::place::stored(&searcher, schema, a) {
                         hits.push((d, p));
@@ -210,7 +246,7 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
         // `coarseReverseShouldExecute`: no Place, and not only non-coarse layers.
         let asked = strings("layers").unwrap_or_default();
         let only_non_coarse = !asked.is_empty() && asked.iter().all(|l| NON_COARSE.contains(&l.as_str()));
-        if places.is_empty() && !only_non_coarse {
+        if places.is_empty() && !only_non_coarse && !nearby {
             if s.clean.contains_key("boundary.circle.radius") {
                 warnings.push("boundary.circle.radius is not applicable for coarse reverse".into());
             }
@@ -227,7 +263,7 @@ async fn reverse(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Qu
             features.push(feature);
         }
     }
-    envelope(&headers, s.clean, warnings, s.errors, features)
+    envelope(headers, s.clean, warnings, s.errors, features)
 }
 
 /// The request language that the sanitizers put in `clean.lang`.
@@ -277,18 +313,20 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
 /// one query in place of the Fallback clauses, and `confidenceScore` as for `search_pelias_parser`.
 async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
-    let s = sanitize::search(&q, header, &data.types, &[]);
+    let mut s = sanitize::search(&q, header, &data.types, &[]);
     let mut features = Vec::new();
     if s.errors.is_empty() {
         let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
         let parsed = search::parse(&text);
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
         let hits = search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &parsed));
-        let confidence = search::confidences(&parsed, &text, &hits);
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
-        features = search::features(&data, &s.clean, &places, |i, f| {
-            f["properties"]["confidence"] = index::place::js_numbers(&json!(confidence[i]));
+        let parsed_text = parsed.json();
+        features = search::features(&data, &s.clean, &places, |_, f| {
+            let c = search::fallback_confidence(Some(&parsed_text), f["properties"]["layer"].as_str().unwrap_or(""));
+            f["properties"]["confidence"] = index::place::js_numbers(&json!(c));
         });
+        s.clean.insert("parsed_text".into(), Value::Object(parsed_text));
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
 }
@@ -363,6 +401,7 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
             use analysis::Analyzer;
             use index::search as iq;
             let mut scoring = Vec::new();
+            let mut admin_should = Vec::new();
             let mut filters = search::filters(&data, schema, &s.clean);
             if !parsed.name.is_empty() {
                 let Some(q) = text_query(&data, schema, &Map::new(), &parsed) else { return None };
@@ -390,28 +429,35 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
                     // The Admin area itself: its name.
                     any.extend(iq::phrase(schema, "phrase_default", Analyzer::Query, value, 0, 1.0));
                 }
-                scoring.push(iq::any(any));
+                // With an address or a venue, the Admin areas add to the score (see `text_query`).
+                if parsed.name.is_empty() {
+                    scoring.push(iq::any(any));
+                } else {
+                    admin_should.extend(iq::any(any));
+                }
             }
             if !layers.is_empty() {
                 filters.push(iq::terms(schema, "layer", &layers)?);
             }
-            let should: Vec<_> = parsed
-                .postcode
-                .iter()
-                .flat_map(|z| [iq::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), iq::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
-                .flatten()
-                .collect();
+            let mut should = admin_should;
+            should.extend(
+                parsed
+                    .postcode
+                    .iter()
+                    .flat_map(|z| [iq::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), iq::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
+                    .flatten(),
+            );
             if scoring.is_empty() {
                 // Only a postcode or a country code: the filters and the optional clauses.
                 scoring.push(Some(Box::new(index::tantivy::query::AllQuery)));
             }
             search::query(scoring, should, filters)
         });
-        let text = fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ");
-        let confidence = search::confidences(&parsed, &text, &hits);
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
-        features = search::features(&data, &s.clean, &places, |i, f| {
-            f["properties"]["confidence"] = index::place::js_numbers(&json!(confidence[i]));
+        let parsed_text = s.clean.get("parsed_text").and_then(Value::as_object).cloned();
+        features = search::features(&data, &s.clean, &places, |_, f| {
+            let c = search::fallback_confidence(parsed_text.as_ref(), f["properties"]["layer"].as_str().unwrap_or(""));
+            f["properties"]["confidence"] = index::place::js_numbers(&json!(c));
         });
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
@@ -434,15 +480,19 @@ fn text_query(data: &Data, schema: &Schema, clean: &Map<String, Value>, p: &sear
         }
         _ => scoring.push(q::phrase(schema, "phrase_default", Analyzer::Query, &p.name, 3, 1.0)),
     }
-    scoring.extend(p.admin.iter().map(|w| {
-        q::any(index::PLACETYPES.iter().filter_map(|pt| q::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, w, 1.0)).collect())
-    }));
-    let should: Vec<_> = p
-        .postcode
+    // The Admin words add to the score. shortcut: optional, because the Hierarchy keeps one name per Admin area
+    // ("Brussels" and not "Bruxelles"); make them required when the Hierarchy has the names per language.
+    let mut should: Vec<_> = p
+        .admin
         .iter()
-        .flat_map(|z| [q::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), q::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
-        .flatten()
+        .filter_map(|w| q::any(index::PLACETYPES.iter().filter_map(|pt| q::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, w, 1.0)).collect()))
         .collect();
+    should.extend(
+        p.postcode
+            .iter()
+            .flat_map(|z| [q::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), q::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
+            .flatten(),
+    );
     search::query(scoring, should, search::filters(data, schema, clean))
 }
 

@@ -164,49 +164,59 @@ pub fn parse(text: &str) -> Parsed {
     p
 }
 
-/// `middleware/confidenceScore.js` with `relativeScores`, on the Places in the order of their score.
-pub fn confidences(parsed: &Parsed, text: &str, hits: &[(f32, Value)]) -> Vec<f64> {
-    let scores: Vec<f64> = hits.iter().map(|h| h.0 as f64).collect();
-    let n = scores.len().max(1) as f64;
-    let mean = scores.iter().sum::<f64>() / n;
-    let stdev = (scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n).sqrt();
-    let stdev = if stdev < 0.01 { 0.0 } else { stdev };
-    let first = |v: &Value| v.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_lowercase);
-    hits.iter()
-        .map(|(score, p)| {
-            let a = &p["address"];
-            let abbr = |pt: &str| p["parent"][pt][0]["abbr"].as_str().map(str::to_lowercase);
-            if let Some(pc) = &parsed.postcode
-                && first(&a["zip"]).is_some_and(|z| z != *pc)
-            {
-                return 0.5;
+impl Parsed {
+    /// `clean.parsed_text` with the names of libpostal: `query`, `housenumber`, `street`, `postalcode`, `city`.
+    /// shortcut: all the Admin words go to `city`; the Parser port will give each its placetype.
+    pub fn json(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        match (&self.housenumber, &self.street) {
+            (Some(h), Some(st)) => {
+                m.insert("housenumber".into(), json!(h));
+                m.insert("street".into(), json!(st));
             }
-            let score = *score as f64;
-            let mut c = if score - mean > stdev { 1.0 } else { 0.0 };
-            c += if stdev < 0.01 { 0.0 } else { ((score - mean) / stdev + 10.0) / 16.0 };
-            let name = first(&p["name"]["default"]).unwrap_or_default();
-            c += if name == parsed.name.to_lowercase() || name == text.to_lowercase() { 1.0 } else { 0.7 };
-            c += if parsed.housenumber.is_some() && first(&a["number"]).is_none() { 0.0 } else { 1.0 };
-            c += match (&parsed.housenumber, &parsed.street) {
-                (Some(h), Some(st)) => {
-                    let m = |want: Option<&str>, got: Option<String>, enriched: bool| match (want, got) {
-                        (None, None) => if enriched { 0.0 } else { 1.0 },
-                        (Some(_), None) => 0.0,
-                        (None, Some(_)) => if enriched { 1.0 } else { 0.5 },
-                        (Some(w), Some(g)) => if w.to_lowercase() == g { 1.0 } else { 0.7 },
-                    };
-                    (m(Some(h), first(&a["number"]), false)
-                        + m(Some(st), first(&a["street"]), false)
-                        + m(parsed.postcode.as_deref(), first(&a["zip"]), true)
-                        + m(None, abbr("region"), true)
-                        + m(None, abbr("country"), true))
-                        / 5.0
-                }
-                _ => 1.0,
-            };
-            (c / 5.0 * 1000.0).round() / 1000.0
-        })
-        .collect()
+            _ if !self.name.is_empty() => {
+                m.insert("query".into(), json!(self.name));
+            }
+            _ => {}
+        }
+        if let Some(z) = &self.postcode {
+            m.insert("postalcode".into(), json!(z));
+        }
+        if !self.admin.is_empty() {
+            m.insert("city".into(), json!(self.admin.join(" ")));
+        }
+        m
+    }
+}
+
+/// `middleware/confidenceScoreFallback.js`. It executes for each query type: its test reads `res.meta.queryType`,
+/// which the controller never sets (D33). Thus it gives the `confidence` of all the search results.
+pub fn fallback_confidence(parsed_text: Option<&Map<String, Value>>, layer: &str) -> f64 {
+    const RULES: [(&[&str], &[&str], &[&str]); 10] = [
+        (&[], &["query"], &["venue"]),
+        (&["query"], &["housenumber", "street"], &["address"]),
+        (&["query", "housenumber"], &["street"], &["street"]),
+        (&["query", "housenumber", "street"], &["postalcode"], &["postalcode"]),
+        (&["query", "housenumber", "street", "postalcode"], &["neighbourhood"], &["neighbourhood"]),
+        (&["query", "housenumber", "street", "postalcode", "neighbourhood"], &["borough"], &["borough"]),
+        (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough"], &["city"], &["borough", "locality", "localadmin"]),
+        (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough", "city"], &["county"], &["county"]),
+        (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough", "city", "county"], &["state"], &["region"]),
+        (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough", "city", "county", "state"], &["country"], &["country"]),
+    ];
+    let Some(t) = parsed_text else { return 0.1 };
+    let set = |k: &&str| t.get(*k).is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    let fallback = RULES.iter().any(|(not, yes, layers)| !not.iter().any(set) && yes.iter().all(set) && !layers.contains(&layer));
+    if !fallback {
+        return 1.0;
+    }
+    match layer {
+        "venue" | "address" | "street" | "postalcode" => 0.8,
+        "localadmin" | "locality" | "borough" | "neighbourhood" => 0.6,
+        "macrocounty" | "county" => 0.4,
+        "region" => 0.3,
+        _ => 0.1,
+    }
 }
 
 #[cfg(test)]

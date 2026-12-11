@@ -524,7 +524,7 @@ fn boundary_country(raw: Option<&str>, s: &mut Sanitized) {
 }
 
 /// `sanitizer/_categories.js` with all the categories valid.
-fn categories(raw: Option<&str>, s: &mut Sanitized) {
+pub fn categories(raw: Option<&str>, s: &mut Sanitized) {
     let Some(raw) = raw else { return };
     let cats: Vec<String> = raw.split(',').map(|c| c.to_lowercase().trim().to_owned()).filter(|c| !c.is_empty()).collect();
     if cats.is_empty() {
