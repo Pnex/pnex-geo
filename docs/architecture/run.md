@@ -248,7 +248,7 @@ A road result has more properties: `road_ref road_class direction junction_befor
 | `layer`, `source`, `category` | raw Fast field, no fieldnorms | — | filters |
 | `doc` | stored bytes, postcard, docstore zstd | — | the full Place for the output |
 
-`<lang>` is a fixed list: `default` plus the languages of the Build configuration.
+`<lang>` is a fixed list: `default` plus the languages of the Build configuration. The views of `/v1/autocomplete` add the fields of the request language, as `toMultiFields`. Thus the Build must index `en`, the default request language. The dev Index has `default` and `en`.
 
 Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (multi-value, all the Cells that the line crosses), `geometry` (stored, encoded polyline), `junctions` and `milestones` (stored).
 
@@ -266,12 +266,23 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - `/v1/search/structured` follows `structured_libpostal`, then `StructuredFallbackQuery` with the order of `trimByGranularityStructured`. Its sanitizers apply `_iso2_to_iso3` and `_city_name_standardizer`, and not `_address_layer_filter`. On 190 requests, the `query` echo is the same as the Oracle. The index has no `parent.<placetype>_a` field: the WOF ids of the Admin areas with this abbreviation replace it.
 - Placeholder (crate `placeholder`): a port of `pelias/placeholder`. It builds its index in memory from the WOF databases in 2.1 s, with 46 MiB. On 8,686 texts, it gives the same JSON as the Oracle Placeholder (`tools/placeholder_compare.py`), in 95 µs against 2.8 ms. A response with only Admin areas follows the order of `pelias-sorting` (`server::sorting`). One SQLite connection behind a Mutex executes the queries: add a pool if the searches must execute in parallel.
 - `DEFAULT_PARAMETERS` gives `api.defaultParameters` in the form of a query string. The Oracle sets the focus point on Brussels: `focus.point.lat=50.85&focus.point.lon=4.35`.
-- Parity of the text routes on 200 random Places (`tools/compare_text.py`), with the focus point of the Oracle. `/v1/search` gives the same first result 160 times, and the same first label 200 times, with 83 % of the Oracle top 10. `/v1/search/structured` gives 150 and 190 of 190, with 82 %. `/v1/autocomplete` gives 154 and 198 of 200, with 78 %. On 200 Admin areas (`search/admin`), `/v1/search` gives 200, with 100 %. On 300 other forms of text (`search/forms`: address with postcode, postcode, street and locality, lower case), it gives the same first label 299 times. A same label with another gid is a duplicate of one address, for example two units of one OA address. Elasticsearch keeps the first one in the import order, and the Index does not keep this order.
+- Parity of the text routes on 200 random Places (`tools/compare_text.py`), with the focus point of the Oracle. The table gives the same first result (gid), the same first label, and the same 10 first labels in the same order.
+
+  | Route | First gid | First label | Same top-10 labels |
+  |---|---|---|---|
+  | `/v1/search` | 161 | 200 | 194 |
+  | `/v1/search/structured` (190) | 151 | 190 | 189 |
+  | `/v1/autocomplete` | 159 | 200 | 199 |
+  | `search/admin`: Admin areas | 200 | 200 | 196 |
+  | `search/forms` (300): address with postcode, postcode, street and locality, lower case | 262 | 299 | 289 |
+
+  By label, 99 % to 100 % of the Oracle top 10 is in the top 10 of PNeX Pelias. A same label with another gid is a duplicate of one address, for example two units of one OA address. Elasticsearch keeps the first one in the import order, and the Index does not keep this order. The other differences are equal scores, and the `interpolate` middleware of the Oracle: it changes a street into an address with the house number of the text (P4).
 - Score: the BM25 statistics are the sums of all the Partitions (`index::search::Global`), as one Elasticsearch index with `dfs_query_then_fetch`. The filters (`layer`, `source`, the parent ids) add nothing to the score. The functions join the text score as in the query of Pelias (`index::search::Combine`):
   - `search_pelias_parser` and autocomplete: the sum of the text score, the focus, the popularity and the population.
   - Fallback query and `address_search_using_ids`: the text score multiplied by the focus function.
   - Structured query: the text score multiplied by the mean of the three functions by weight, 20 at most.
 - Phrase: `index::phrase::Phrase` gives the frequency of the Lucene `SloppyPhraseMatcher`, 1/(1 + distance) for each match. The synonyms of one position are one slot, as the Lucene `MultiPhraseQuery`. On 278 (clause, document) pairs of the Oracle, the frequency is the same 273 times (`tools/compare_phrase.py`). The 5 other pairs are one query where Elasticsearch `_explain` finds no match.
+- `cross_fields` (`server::search::cross_fields`): the terms of one position in all the fields share one document frequency, as Lucene `BlendedTermQuery` (`index::search::Blended`). The smallest token count of the fields with the term caps it, for example `name.en`.
 - Field length: as Elasticsearch (`discountOverlaps`), the length of a field does not count the tokens at the same position, for example the synonyms of `address_street`. The crate `tantivy` is patched for this (`vendor/tantivy/PATCH.md`). On the 278 pairs, the phrase score is the same as the Oracle to 1.1 %. The remaining difference is the number of documents of the idf (`Global` counts all the documents, Elasticsearch counts the documents with the field).
 - Autocomplete: add `max_character_count_layer_filter` if a configuration sets `api.autocomplete.exclude_address_length` (the Oracle does not).
 - `/v1/nearby` gives the same response as the Oracle on the test request. `/v1/attribution` and `/v1` give a fixed list of sources: build it from the Artifact manifest. `/health/ready` has no state per Component yet (D39). `/metrics` gives the requests per route and the documents per Partition: add the Cache metrics of `storage.md` §6.4 with the Cache.

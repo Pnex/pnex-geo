@@ -3,7 +3,7 @@
 
 use analysis::Analyzer;
 use tantivy::collector::TopDocs;
-use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, Occur, Query, TermQuery};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, EnableScoring, Occur, Query, TermQuery, Weight};
 use tantivy::schema::{Field, IndexRecordOption, Schema};
 use tantivy::{DocAddress, Searcher, Term};
 
@@ -201,6 +201,66 @@ impl Bm25StatisticsProvider for Global<'_> {
 
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
         self.0.iter().map(|s| s.doc_freq(term)).sum()
+    }
+}
+
+/// The Lucene `BlendedTermQuery` of Elasticsearch `cross_fields` (`blend`): the `terms` of one position, in all the
+/// fields, share one document frequency, the highest one, at most the smallest token count of the fields where a term
+/// is. `query` scores with it.
+/// shortcut: no `+1` tie bias between the terms of lower frequencies; add it if a tie orders two results wrongly.
+#[derive(Debug)]
+pub struct Blended {
+    pub query: Box<dyn Query>,
+    pub terms: Vec<Term>,
+}
+
+impl Clone for Blended {
+    fn clone(&self) -> Self {
+        Blended { query: self.query.box_clone(), terms: self.terms.clone() }
+    }
+}
+
+impl Query for Blended {
+    fn weight(&self, scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
+        let EnableScoring::Enabled { searcher, statistics_provider } = scoring else {
+            return self.query.weight(scoring);
+        };
+        let (mut max, mut min_tokens) = (0, u64::MAX);
+        for t in &self.terms {
+            let df = statistics_provider.doc_freq(t)?;
+            if df > 0 {
+                max = max.max(df);
+                min_tokens = min_tokens.min(statistics_provider.total_num_tokens(t.field())?);
+            }
+        }
+        let df = max.min(min_tokens).min(statistics_provider.total_num_docs()?);
+        let stats = BlendedStats { inner: statistics_provider, terms: &self.terms, df };
+        self.query.weight(EnableScoring::enabled_from_statistics_provider(&stats, searcher))
+    }
+
+    fn query_terms<'a>(&'a self, visitor: &mut dyn FnMut(&'a Term, bool)) {
+        self.query.query_terms(visitor);
+    }
+}
+
+struct BlendedStats<'a> {
+    inner: &'a dyn Bm25StatisticsProvider,
+    terms: &'a [Term],
+    df: u64,
+}
+
+impl Bm25StatisticsProvider for BlendedStats<'_> {
+    fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
+        self.inner.total_num_tokens(field)
+    }
+
+    fn total_num_docs(&self) -> tantivy::Result<u64> {
+        self.inner.total_num_docs()
+    }
+
+    fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
+        let df = self.inner.doc_freq(term)?;
+        Ok(if df > 0 && self.terms.contains(term) { self.df } else { df })
     }
 }
 

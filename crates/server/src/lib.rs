@@ -374,35 +374,42 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         if (1..=8).contains(&chars) {
             geo.near_focus_km = Some(KM[chars - 1]);
         }
+        // The views add the fields of the request language (`toMultiFields`), when the Index has them.
+        let lang = lang_of(&s.clean).iso6391;
         let places = search::places(&data, &s.clean, &geo, |schema| {
             use analysis::Analyzer;
             use index::search as iq;
-            use index::tantivy::query::{ConstScoreQuery, Query};
+            use index::tantivy::query::{ConstScoreQuery, DisjunctionMaxQuery, Query};
             let constant = |q: Option<Box<dyn Query>>| q.map(|q| Box::new(ConstScoreQuery::new(q, 1.0)) as Box<dyn Query>);
+            let langs: Vec<&str> = std::iter::once("default").chain((!lang.is_empty() && schema.get_field(&format!("name_{lang}")).is_ok()).then_some(lang.as_str())).collect();
+            let names = |prefix: &str| -> Vec<String> { langs.iter().map(|l| format!("{prefix}_{l}")).collect() };
             let ngram_fields = |w: &str| -> Vec<Box<dyn Query>> {
                 let mut v: Vec<Box<dyn Query>> = index::PLACETYPES.iter().filter_map(|pt| iq::match_all(schema, &format!("parent_{pt}_ngram"), Analyzer::Admin, w, 1.0)).collect();
-                v.extend(iq::match_all(schema, "name_default", Analyzer::Admin, w, 1.5));
+                v.extend(names("name").iter().filter_map(|f| iq::match_all(schema, f, Analyzer::Admin, w, 1.5)));
                 v
             };
             let mut scoring = Vec::new();
-            // `phrase_first_tokens_only`.
+            // `phrase_first_tokens_only`: `multi_match` of type `phrase`, the best of the fields.
             if !complete.is_empty() {
-                scoring.push(iq::phrase(schema, "phrase_default", Analyzer::Query, &complete.join(" "), 3, 1.0));
+                let v: Vec<Box<dyn Query>> = names("phrase").iter().filter_map(|f| iq::phrase(schema, f, Analyzer::Query, &complete.join(" "), 3, 1.0)).collect();
+                scoring.push((!v.is_empty()).then(|| Box::new(DisjunctionMaxQuery::new(v)) as Box<dyn Query>));
             }
             // `ngrams_last_token_only_multi`: the name only with a street, no complete word or only numbers.
             if !incomplete.is_empty() {
                 let last = incomplete.join(" ");
                 let name_only = street || complete.is_empty() || complete.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()));
                 scoring.push(if name_only {
-                    constant(iq::match_all(schema, "name_default", Analyzer::Query, &last, 100.0))
+                    constant(iq::any(names("name").iter().filter_map(|f| iq::match_all(schema, f, Analyzer::Query, &last, 100.0)).collect()))
                 } else {
                     constant(iq::any(ngram_fields(&last)))
                 });
             }
             // `admin_multi_match_first` and `admin_multi_match_last` on the `admin` text of the Parser.
             let words: Vec<&str> = admin.split_whitespace().collect();
+            // `add_name_lang_to_multimatch` is `name.<lang>` in both views.
             let fields = |suffix: &str, name: &str| -> Vec<(String, f32)> {
-                index::PLACETYPES.iter().map(|pt| (format!("parent_{pt}{suffix}"), 1.0)).chain([(name.to_owned(), 1.5)]).collect()
+                let lang = names("name").into_iter().skip(1).map(|f| (f, 1.5));
+                index::PLACETYPES.iter().map(|pt| (format!("parent_{pt}{suffix}"), 1.0)).chain([(name.to_owned(), 1.5)]).chain(lang).collect()
             };
             if words.len() >= 2 {
                 scoring.push(search::cross_fields(schema, &fields("", "phrase_default"), Analyzer::Admin, &words[..words.len() - 1].join(" ")));

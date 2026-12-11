@@ -78,26 +78,29 @@ pub fn query(scoring: Vec<Option<Box<dyn Query>>>, should: Vec<Box<dyn Query>>, 
 
 /// `multi_match` with `type: cross_fields` and `operator: or`: for each token position, the best of the fields
 /// (`dis_max`, the synonyms of the position included), then the sum of the positions.
-/// shortcut: no blended idf (Lucene `BlendedTermQuery` takes the highest document frequency of the fields); write
-/// one if a test shows a different order.
+/// The document frequency is blended as Lucene `BlendedTermQuery` (`index::search::Blended`).
 pub fn cross_fields(schema: &Schema, fields: &[(String, f32)], analyzer: analysis::Analyzer, text: &str) -> Option<Box<dyn Query>> {
     use index::tantivy::query::{BoostQuery, DisjunctionMaxQuery, TermQuery};
     use index::tantivy::schema::IndexRecordOption;
-    let mut positions: Vec<(usize, Vec<Box<dyn Query>>)> = Vec::new();
+    let mut positions: Vec<(usize, Vec<Box<dyn Query>>, Vec<index::tantivy::Term>)> = Vec::new();
     for (p, w) in index::search::tokens(analyzer, text) {
-        let v = match positions.iter_mut().find(|(x, _)| *x == p) {
-            Some((_, v)) => v,
-            None => &mut positions.push_mut((p, Vec::new())).1,
+        let (_, v, terms) = match positions.iter_mut().position(|(x, _, _)| *x == p) {
+            Some(i) => &mut positions[i],
+            None => positions.push_mut((p, Vec::new(), Vec::new())),
         };
         for (field, boost) in fields {
             if let Ok(f) = schema.get_field(field) {
-                let t = TermQuery::new(index::tantivy::Term::from_field_text(f, &w), IndexRecordOption::WithFreqs);
-                v.push(Box::new(BoostQuery::new(Box::new(t), *boost)));
+                let term = index::tantivy::Term::from_field_text(f, &w);
+                terms.push(term.clone());
+                v.push(Box::new(BoostQuery::new(Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs)), *boost)));
             }
         }
     }
-    let clauses: Vec<(Occur, Box<dyn Query>)> =
-        positions.into_iter().filter(|(_, v)| !v.is_empty()).map(|(_, v)| (Occur::Should, Box::new(DisjunctionMaxQuery::new(v)) as Box<dyn Query>)).collect();
+    let clauses: Vec<(Occur, Box<dyn Query>)> = positions
+        .into_iter()
+        .filter(|(_, v, _)| !v.is_empty())
+        .map(|(_, v, terms)| (Occur::Should, Box::new(index::search::Blended { query: Box::new(DisjunctionMaxQuery::new(v)), terms }) as Box<dyn Query>))
+        .collect();
     (!clauses.is_empty()).then(|| Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>)
 }
 
