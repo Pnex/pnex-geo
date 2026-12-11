@@ -185,6 +185,21 @@ impl DocsWriter {
     }
 }
 
+/// The mmap of `docs.bin`, opened one time per segment: tantivy keeps only weak references to its mmaps,
+/// so a new `open_read` per lookup maps the file again.
+pub fn docs(searcher: &tantivy::Searcher, segment_ord: u32) -> tantivy::Result<tantivy::directory::OwnedBytes> {
+    use tantivy::Directory as _;
+    static OPEN: OnceLock<std::sync::RwLock<std::collections::HashMap<tantivy::index::SegmentId, tantivy::directory::OwnedBytes>>> = OnceLock::new();
+    let open = OPEN.get_or_init(Default::default);
+    let id = searcher.segment_reader(segment_ord).segment_id();
+    if let Some(b) = open.read().unwrap().get(&id) {
+        return Ok(b.clone());
+    }
+    let b = searcher.index().directory().open_read(Path::new(DOCS))?.read_bytes()?;
+    open.write().unwrap().insert(id, b.clone());
+    Ok(b)
+}
+
 /// Reads the Place of `doc_ref` from `docs.bin`. `file` is the whole file (mmap).
 pub fn read(file: &[u8], doc_ref: u64) -> Value {
     let (hi, lo) = ((doc_ref >> REF_BITS) as usize, (doc_ref & ((1 << REF_BITS) - 1)) as usize);
