@@ -333,7 +333,7 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 
 /// The `/v1/autocomplete` chain of `routes/v1.js`, with the query of `query/autocomplete.js`, simplified:
 /// the complete words must be a phrase of the name, and the last word must match the start of a word of the
-/// name (edge n-gram, boost 100) or of an Admin area, with `focus_point_distance_filter`. No Parser yet.
+/// name (edge n-gram) or of an Admin area, with a constant score, and `focus_point_distance_filter`. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let s = sanitize::search(&q, header, &data.types, &[]);
@@ -364,7 +364,8 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
                 for pt in index::PLACETYPES {
                     any.extend(index::search::match_all(schema, &format!("parent_{pt}_ngram"), analysis::Analyzer::Admin, last, 1.0));
                 }
-                scoring.push(index::search::any(any));
+                // `ngrams_last_token_only_multi`: a filter in `constant_score`, so the match adds 1.
+                scoring.push(index::search::any(any).map(|q| Box::new(index::tantivy::query::ConstScoreQuery::new(q, 1.0)) as Box<dyn index::tantivy::query::Query>));
             }
             search::query(scoring, Vec::new(), search::filters(&data, schema, &s.clean))
         });
