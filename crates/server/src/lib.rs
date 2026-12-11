@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use targets::TypeMapping;
 
 pub mod dedupe;
+pub mod fallback;
 pub mod sanitize;
 pub mod search;
 pub mod targets;
@@ -81,8 +82,7 @@ const ATTRIBUTION: &str = include_str!("attribution.html");
 
 pub fn router(data: Data) -> Router {
     // The model loads in a background thread (about 7 s); `/v1/search` uses `search::parse` until it is ready.
-    #[cfg(feature = "libpostal")]
-    if let Ok(dir) = std::env::var("LIBPOSTAL_DATA") {
+        if let Ok(dir) = std::env::var("LIBPOSTAL_DATA") {
         std::thread::spawn(move || {
             if let Err(e) = postal::setup(&dir) {
                 eprintln!("{e}");
@@ -147,10 +147,11 @@ async fn metrics(State(data): State<Arc<Data>>) -> impl IntoResponse {
 /// shortcut: no per-Component readiness yet (D39); it comes with the load of the Artifact from S3.
 async fn ready(State(data): State<Arc<Data>>) -> impl IntoResponse {
     let docs: Vec<u64> = data.partitions.iter().map(|(r, _)| r.searcher().num_docs()).collect();
-    #[cfg(feature = "libpostal")]
-    let libpostal = if postal::ready() { "ready" } else { "loading" };
-    #[cfg(not(feature = "libpostal"))]
-    let libpostal = "absent";
+    let libpostal = match (postal::ready(), std::env::var_os("LIBPOSTAL_DATA")) {
+        (true, _) => "ready",
+        (false, Some(_)) => "loading",
+        (false, None) => "absent",
+    };
     Json(json!({ "status": "ready", "components": { "index": { "status": "ready", "documents": docs }, "admin": { "status": "ready", "areas": data.admin.areas().len() }, "libpostal": { "status": libpostal } } }))
 }
 
@@ -389,8 +390,8 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
     envelope(&headers, s.clean, s.warnings, s.errors, features)
 }
 
-/// The `/v1/search` chain of `routes/v1.js`, simplified: `search::parse` in place of libpostal and the Parser,
-/// one query in place of the Fallback clauses, and `confidenceScore` as for `search_pelias_parser`.
+/// The `/v1/search` chain of `routes/v1.js`: libpostal, Placeholder (simplified), `address_search_using_ids`, the
+/// Fallback query, then `text_query` with the rules of `search::parse` in place of the Parser.
 async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let mut s = sanitize::search(&q, header, &data.types, &[]);
@@ -399,17 +400,26 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
         // `libpostalShouldExecute`: libpostal first, except for a request on WOF only; then the rules of `search::parse`.
         let wof_only = search::strings(&s.clean, "sources") == ["whosonfirst"];
-        #[cfg(feature = "libpostal")]
-        let libpostal = if wof_only { None } else { search::libpostal(&text) };
-        #[cfg(not(feature = "libpostal"))]
-        let libpostal: Option<(search::Parsed, Map<String, Value>)> = { let _ = wof_only; None };
-        let (parsed, parsed_text) = libpostal.unwrap_or_else(|| {
-            let p = search::parse(&text);
-            let t = p.json();
-            (p, t)
-        });
+        let libpostal_text = if wof_only { None } else { search::libpostal(&text) };
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
-        let hits = search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &parsed));
+        // With a libpostal parse: Placeholder for Admin areas only, else `address_search_using_ids`, then the Fallback query.
+        // Without results, the Parser (`shouldDeferToPeliasParser`): here `text_query` with the rules of `search::parse`.
+        let hits = match &libpostal_text {
+            Some(t) if fallback::admin_only(t) => Some(fallback::admin_places(&data, &s.clean, t, &geo)),
+            Some(t) if fallback::applies(t) => {
+                fallback::with_ids_applies(t).then(|| fallback::with_ids(&data, &s.clean, t, &geo)).flatten().or_else(|| fallback::places(&data, &s.clean, t, &geo))
+            }
+            _ => None,
+        }
+        .filter(|h| !h.is_empty());
+        let (hits, parsed_text) = match hits {
+            Some(h) => (h, libpostal_text.unwrap_or_default()),
+            None => {
+                let p = search::parse(&text);
+                let t = p.json();
+                (search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &p)), t)
+            }
+        };
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |_, f| {
             let c = search::fallback_confidence(Some(&parsed_text), f["properties"]["layer"].as_str().unwrap_or(""));

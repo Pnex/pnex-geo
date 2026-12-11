@@ -33,7 +33,9 @@ for i, h in enumerate(hits):
     theirs = [f["properties"]["gid"] for f in b.get("features", [])]
     total += 1
     if ours[:1] == theirs[:1]: first += 1
-    elif SHOW: print(params, "\n  ours  ", ours[:3], "\n  theirs", theirs[:3])
+    elif SHOW:
+        lab = lambda d: [(f["properties"]["layer"], f["properties"]["label"][:40]) for f in d.get("features", [])[:3]]
+        print(params, a.get("geocoding", {}).get("query", {}).get("parsed_text"), "\n  ours  ", lab(a), "\n  theirs", lab(b))
     overlap += len(set(ours[:10]) & set(theirs[:10])) / max(1, len(theirs[:10])) if theirs else (1 if not ours else 0)
 print(f"{ROUTE}: {first} of {total} same first result, mean top-10 overlap {overlap / max(1, total):.2f}")
 print(f"mean HTTP time ours {times[0] / max(1, total) * 1000:.1f} ms, Oracle {times[1] / max(1, total) * 1000:.1f} ms")

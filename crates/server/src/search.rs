@@ -184,11 +184,10 @@ pub fn parse(text: &str) -> Parsed {
     p
 }
 
-/// `controller/libpostal.js`: the libpostal parse as `parsed_text`, and the parts for `text_query`.
+/// `controller/libpostal.js`: the libpostal parse as `parsed_text`.
 /// `None` when the model is not loaded, the parse is empty, or a label comes twice (Pelias discards the parse).
 /// shortcut: no `RECAST_LABELS` (zoo) and no ISO2 to ISO3 country; add them if a test needs them.
-#[cfg(feature = "libpostal")]
-pub fn libpostal(text: &str) -> Option<(Parsed, Map<String, Value>)> {
+pub fn libpostal(text: &str) -> Option<Map<String, Value>> {
     let mut r = postal::parse(text)?;
     if r.is_empty() || r.iter().enumerate().any(|(i, (l, _))| r[..i].iter().any(|(m, _)| m == l)) {
         return None;
@@ -205,22 +204,10 @@ pub fn libpostal(text: &str) -> Option<(Parsed, Map<String, Value>)> {
             t.insert((*k).into(), json!(v));
         }
     }
-    let get = |k: &str| t.get(k).and_then(Value::as_str).map(String::from);
-    let mut p = Parsed { housenumber: get("housenumber"), street: get("street"), postcode: get("postalcode"), ..Parsed::default() };
-    let mut admin: Vec<String> = ["neighbourhood", "borough", "city", "county", "state", "country"].iter().filter_map(|k| get(k)).collect();
-    // The name to search: the venue, else the street without a number, else the most granular Admin area.
-    p.name = match (get("query"), &p.street, &p.housenumber) {
-        (Some(q), _, _) => q,
-        (None, Some(st), None) => st.clone(),
-        (None, None, _) if !admin.is_empty() => admin.remove(0),
-        _ => String::new(),
-    };
-    p.admin = admin;
-    Some((p, t))
+    Some(t)
 }
 
 /// `patchBuggyResponses` of `controller/libpostal.js`.
-#[cfg(feature = "libpostal")]
 fn patch(r: &mut Vec<(String, String)>) {
     if let [(l, v)] = r.as_mut_slice()
         && !v.is_empty()
@@ -325,7 +312,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "libpostal"))]
+#[cfg(test)]
 mod libpostal_tests {
     #[test]
     fn patches() {
