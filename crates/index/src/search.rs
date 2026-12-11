@@ -16,17 +16,10 @@ fn term(schema: &Schema, field: &str, text: &str) -> Option<Term> {
     Some(Term::from_field_text(schema.get_field(field).ok()?, text))
 }
 
-/// `match` with `operator: and`... as one term per token, all required. `None` if the field or the tokens are absent.
+/// All the token positions must match (`match` with `operator: and`). The synonyms of one position are one clause,
+/// as the `SynonymQuery` of Elasticsearch: one of them is enough.
 pub fn match_all(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, boost: f32) -> Option<Box<dyn Query>> {
-    let t = tokens(analyzer, text);
-    if t.is_empty() {
-        return None;
-    }
-    let clauses: Vec<(Occur, Box<dyn Query>)> = t
-        .iter()
-        .map(|(_, w)| Some((Occur::Must, Box::new(TermQuery::new(term(schema, field, w)?, IndexRecordOption::WithFreqs)) as Box<dyn Query>)))
-        .collect::<Option<_>>()?;
-    Some(Box::new(BoostQuery::new(Box::new(BooleanQuery::new(clauses)), boost)))
+    match_min(schema, field, analyzer, text, |n| n, boost)
 }
 
 /// `match_phrase` with `slop`: one term, or a phrase of all the tokens.
@@ -174,6 +167,10 @@ mod tests {
         assert!(phrase(&schema, "phrase_default", Analyzer::Query, "Grand Place", 3, 1.0).is_some());
         assert!(phrase(&schema, "nope", Analyzer::Query, "Grand Place", 3, 1.0).is_none());
         assert!(match_all(&schema, "phrase_default", Analyzer::Query, " ", 1.0).is_none());
+        // "ka" and its synonyms at one position: one clause, so one required match.
+        assert!(tokens(Analyzer::Admin, "ka").len() > 1);
+        let q = match_min(&schema, "phrase_default", Analyzer::Admin, "ka", |n| n, 1.0).unwrap();
+        assert!(format!("{q:?}").contains("minimum_number_should_match: 1"), "{q:?}");
     }
 }
 
