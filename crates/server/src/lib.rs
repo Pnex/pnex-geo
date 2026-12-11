@@ -83,7 +83,7 @@ pub const ROUTES: [&str; 13] = [
 const ATTRIBUTION: &str = include_str!("attribution.html");
 
 pub fn router(data: Data) -> Router {
-    // The model loads in a background thread (about 7 s); `/v1/search` uses `search::parse` until it is ready.
+    // The model loads in a background thread (about 7 s); `/v1/search` goes to the Parser until it is ready.
         if let Ok(dir) = std::env::var("LIBPOSTAL_DATA") {
         std::thread::spawn(move || {
             if let Err(e) = postal::setup(&dir) {
@@ -393,19 +393,18 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
 }
 
 /// The `/v1/search` chain of `routes/v1.js`: libpostal, Placeholder (simplified), `address_search_using_ids`, the
-/// Fallback query, then `text_query` with the rules of `search::parse` in place of the Parser.
+/// Fallback query, then the Parser and the `search_pelias_parser` query.
 async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let mut s = sanitize::search(&q, header, &data.types, &[]);
     let mut features = Vec::new();
     if s.errors.is_empty() {
         let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
-        // `libpostalShouldExecute`: libpostal first, except for a request on WOF only; then the rules of `search::parse`.
+        // `libpostalShouldExecute`: libpostal first, except for a request on WOF only.
         let wof_only = search::strings(&s.clean, "sources") == ["whosonfirst"];
         let libpostal_text = if wof_only { None } else { search::libpostal(&text) };
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
         // With a libpostal parse: Placeholder for Admin areas only, else `address_search_using_ids`, then the Fallback query.
-        // Without results, the Parser (`shouldDeferToPeliasParser`): here `text_query` with the rules of `search::parse`.
         let hits = match &libpostal_text {
             Some(t) if fallback::admin_only(t) => Some(fallback::admin_places(&data, &s.clean, t, &geo)),
             Some(t) if fallback::applies(t) => {
@@ -415,24 +414,17 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         }
         .filter(|h| !h.is_empty());
         let (hits, parsed_text) = match hits {
-            Some(h) => (h, libpostal_text.unwrap_or_default()),
+            Some(h) => {
+                s.clean.insert("parser".into(), json!("libpostal"));
+                (h, libpostal_text.unwrap_or_default())
+            }
             None => {
-                // shortcut: `search::parse` in place of the Parser (`_text_pelias_parser`) until its port is ready.
-                let p = search::parse(&text);
-                let mut t = Map::new();
-                let subject = match (&p.housenumber, &p.street) {
-                    (Some(h), Some(st)) => format!("{h} {st}"),
-                    _ => p.name.clone(),
-                };
-                t.insert("subject".into(), json!(subject));
-                for (k, v) in [("housenumber", &p.housenumber), ("street", &p.street), ("postcode", &p.postcode)] {
-                    if let Some(v) = v {
-                        t.insert(k.into(), json!(v));
-                    }
-                }
-                if !p.admin.is_empty() {
-                    t.insert("admin".into(), json!(p.admin.join(", ")));
-                }
+                // `shouldDeferToPeliasParser`: the Parser (`_text_pelias_parser`) and the `search_pelias_parser` query.
+                let raw = q.iter().find(|(k, _)| k == "text").map_or("", |(_, v)| v.as_str());
+                let text = sanitize::parser_text(raw);
+                let t = pelias_parser::parsed_text(&text);
+                s.clean.insert("text".into(), json!(text));
+                s.clean.insert("parser".into(), json!("pelias"));
                 (search::places(&data, &s.clean, &geo, |schema| pelias_parser::query(&data, schema, &s.clean, &t, &text)), t)
             }
         };

@@ -216,6 +216,14 @@ fn text(raw: Option<&str>, s: &mut Sanitized) {
     s.clean.insert("text".into(), json!(t));
 }
 
+/// The text of `_text_pelias_parser.js` (sanitizer `defer_to_pelias_parser`): normalized, trimmed and cut to 140
+/// characters as in `text`, but the quotes stay.
+pub fn parser_text(raw: &str) -> String {
+    let t = normalize(raw);
+    let t = t.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    if t.encode_utf16().count() > 140 && t.graphemes(true).count() > 140 { t.graphemes(true).take(140).collect() } else { t.to_owned() }
+}
+
 /// JavaScript `parseInt(s, 10)`.
 fn parse_int(s: &str) -> Option<i64> {
     let t = s.trim_start();

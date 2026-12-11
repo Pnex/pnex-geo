@@ -5,9 +5,90 @@ use analysis::Analyzer;
 use index::search as q;
 use index::tantivy::query::{DisjunctionMaxQuery, Query};
 use index::tantivy::schema::Schema;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{Data, search};
+
+/// `parse` of `sanitizer/_text_pelias_parser.js`: the best solution of the Parser as `parsed_text`, with `subject`
+/// (the text to match on the name) and `admin` (the text after the address or the name).
+pub fn parsed_text(text: &str) -> Map<String, Value> {
+    let solutions = parser::parse(text);
+    let empty = parser::Solution { score: 0.0, pairs: Vec::new() };
+    let solution = solutions.first().unwrap_or(&empty);
+    let mut t: Map<String, Value> = Map::new();
+    let get = |t: &Map<String, Value>, k: &str| t.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(String::from);
+    for p in &solution.pairs {
+        let field = if p.label == "street" && t.contains_key("street") { "cross_street" } else { p.label.as_str() };
+        t.insert(field.into(), json!(p.body));
+    }
+    let no_pair = t.is_empty();
+    // The JS strings are UTF-16: the mask has one char per UTF-16 unit, as the span positions.
+    let mask: Vec<char> = parser::mask(text, solution).chars().collect();
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let body: Vec<u16> = units.iter().enumerate().map(|(i, &c)| if mask.get(i) == Some(&'P') { b' ' as u16 } else { c }).collect();
+    let first = |cs: &[char]| mask.iter().position(|c| cs.contains(c));
+    let last = |c: char| mask.iter().rposition(|x| *x == c);
+    let mut cursor = first(&['N', 'S', 'A', 'P']);
+    if let Some(v) = last('V') {
+        cursor = Some(v + 1);
+    }
+    let cut = |from: usize, to: usize| String::from_utf16_lossy(&body[from.min(body.len())..to.min(body.len())]);
+    let trim = |s: String| s.trim_matches(|c| c == ' ' || c == ',').to_owned();
+    let mut prefix = trim(cut(0, cursor.unwrap_or(body.len())));
+    let cursor = if mask.iter().any(|c| *c == 'N' || *c == 'S') {
+        last('N').max(last('S')).map_or(0, |i| i + 1)
+    } else if let Some(a) = mask.iter().position(|c| *c == 'A') {
+        a
+    } else if let Some(v) = last('V') {
+        v + 1
+    } else {
+        body.len()
+    };
+    let mut postfix = trim(cut(cursor, body.len()));
+    let rejoin = |s: &str| s.split([',', '\n', '\t']).collect::<Vec<_>>().join(", ");
+    prefix = rejoin(&prefix);
+    postfix = rejoin(&postfix);
+    if no_pair && !prefix.is_empty() && postfix.is_empty() {
+        let split: Vec<&str> = prefix.split(',').collect();
+        if split.len() > 1 {
+            postfix = split[1..].join(", ").trim().to_owned();
+            prefix = split[0].trim().to_owned();
+        }
+    }
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (prefix, postfix) = (squash(&prefix), squash(&postfix));
+    if !postfix.is_empty() {
+        t.insert("admin".into(), json!(postfix));
+    }
+    let (hn, street, cross) = (get(&t, "housenumber"), get(&t, "street"), get(&t, "cross_street"));
+    let subject = match (hn, street, cross) {
+        (Some(h), Some(st), _) => format!("{h} {st}"),
+        (None, Some(st), Some(c)) => format!("{st} & {c}"),
+        (None, Some(st), None) => st,
+        _ if !prefix.is_empty() => prefix,
+        _ => match ["postcode", "locality", "region", "country"].iter().find_map(|k| get(&t, k).map(|v| (*k, v))) {
+            Some(("postcode", v)) => v,
+            Some((_, v)) => {
+                // The admin text starts with the subject: remove it.
+                if let Some(admin) = get(&t, "admin")
+                    && admin.encode_utf16().take(v.encode_utf16().count()).eq(v.encode_utf16())
+                {
+                    let rest: Vec<u16> = admin.encode_utf16().skip(v.encode_utf16().count()).collect();
+                    let rest = trim(String::from_utf16_lossy(&rest));
+                    if rest.is_empty() {
+                        t.remove("admin");
+                    } else {
+                        t.insert("admin".into(), json!(rest));
+                    }
+                }
+                v
+            }
+            None => text.to_owned(),
+        },
+    };
+    t.insert("subject".into(), json!(subject));
+    t
+}
 
 /// The `parent` fields of `admin_multi_match` that have an `admin:<placetype>:field` in `search_defaults.js`.
 /// shortcut: no `region_a` (the index has no `_a` field); add it with the ids of the abbreviations, as `fallback::admin`.
@@ -41,6 +122,15 @@ pub fn query(data: &Data, schema: &Schema, clean: &Map<String, Value>, t: &Map<S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parsed_texts() {
+        let t = super::parsed_text("Rue de la Loi 16, Bruxelles");
+        assert_eq!(t["subject"], "16 Rue de la Loi");
+        assert_eq!(t["locality"], "Bruxelles");
+        assert_eq!(t["admin"], "Bruxelles");
+        assert_eq!(super::parsed_text("Atomium")["subject"], "Atomium");
+    }
+
     #[test]
     fn minimum_should_match() {
         let n: Vec<usize> = (0..=8).map(index::search::pelias_main).collect();
