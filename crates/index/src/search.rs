@@ -75,6 +75,8 @@ pub struct Geo {
     pub focus: Option<(f64, f64, f32)>,
     /// Weight of `population` (`log1p`, max boost 20). `popularity` has weight 1.
     pub population_weight: f32,
+    /// `focus_point_distance_filter`: the maximum distance in km of an `address` or a `street` from the focus point.
+    pub near_focus_km: Option<f64>,
 }
 
 /// Distance in km on a sphere, as Elasticsearch `arc`.
@@ -94,6 +96,12 @@ pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize) -> ta
         let col = |n: &str| ff.u64(n).ok().map(|c| c.first_or_default_col(0));
         let (pop, popu) = (col("popularity"), col("population"));
         let (lat, lon) = (ff.f64("lat").ok().map(|c| c.first_or_default_col(0.0)), ff.f64("lon").ok().map(|c| c.first_or_default_col(0.0)));
+        // The term ords of `address` and `street` in the `layer` column of this segment.
+        let layers = ff.str("layer").ok().flatten().map(|c| {
+            let ords: Vec<u64> = ["address", "street"].iter().filter_map(|l| c.dictionary().term_ord(l).ok().flatten()).collect();
+            let (_, column) = c.into_parts();
+            (column, ords)
+        });
         let g = g.clone();
         move |doc: tantivy::DocId, score: tantivy::Score| {
             let (y, x) = (lat.as_ref().map_or(0.0, |c| c.get_val(doc)), lon.as_ref().map_or(0.0, |c| c.get_val(doc)));
@@ -104,6 +112,12 @@ pub fn top(searcher: &Searcher, query: &dyn Query, geo: &Geo, size: usize) -> ta
             }
             if let Some((cy, cx, r)) = g.circle
                 && km(cy, cx, y, x) > r
+            {
+                return f32::NEG_INFINITY;
+            }
+            if let (Some((fy, fx, _)), Some(max), Some((column, ords))) = (g.focus, g.near_focus_km, &layers)
+                && column.first(doc).is_some_and(|o| ords.contains(&o))
+                && km(fy, fx, y, x) > max
             {
                 return f32::NEG_INFINITY;
             }

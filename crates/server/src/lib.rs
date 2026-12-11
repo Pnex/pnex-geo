@@ -333,7 +333,7 @@ pub(crate) fn lang_of(clean: &Map<String, Value>) -> index::place::Lang {
 
 /// The `/v1/autocomplete` chain of `routes/v1.js`, with the query of `query/autocomplete.js`, simplified:
 /// the complete words must be a phrase of the name, and the last word must match the start of a word of the
-/// name (edge n-gram, boost 100) or of an Admin area. No Parser yet.
+/// name (edge n-gram, boost 100) or of an Admin area, with `focus_point_distance_filter`. No Parser yet.
 async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
     let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
     let s = sanitize::search(&q, header, &data.types, &[]);
@@ -341,7 +341,13 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
     if s.errors.is_empty() {
         let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("");
         let (complete, last) = search::split_tokens(text);
-        let geo = search::geo(&s.clean, 15.0, 3.0, 50.0);
+        let mut geo = search::geo(&s.clean, 15.0, 3.0, 50.0);
+        // `focus_point_distance_filter`: a short text finds an address or a street only near the focus point.
+        const KM: [f64; 8] = [100.0, 200.0, 400.0, 600.0, 900.0, 1200.0, 1600.0, 2000.0];
+        let chars = text.chars().count();
+        if (1..=8).contains(&chars) {
+            geo.near_focus_km = Some(KM[chars - 1]);
+        }
         let places = search::places(&data, &s.clean, &geo, |schema| {
             // `phrase_first_tokens_only`: the complete words are a phrase of the name.
             // With a house number and a street (the Parser of Pelias), the address fields in place of the name.
