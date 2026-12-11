@@ -47,7 +47,7 @@ impl Data {
 pub const OPENAPI: &str = include_str!("openapi.json");
 
 /// The routes, as `OPENAPI` lists them. The test `openapi_lists_the_routes` keeps the two in step.
-pub const ROUTES: [&str; 5] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete"];
+pub const ROUTES: [&str; 6] = ["/v1/place", "/v1/reverse", "/health/live", "/v1/openapi.json", "/v1/autocomplete", "/v1/search"];
 
 pub fn router(data: Data) -> Router {
     Router::new()
@@ -56,6 +56,7 @@ pub fn router(data: Data) -> Router {
         .route(ROUTES[2], get(|| async { "ok" }))
         .route(ROUTES[3], get(|| async { ([(header::CONTENT_TYPE, "application/json")], OPENAPI) }))
         .route(ROUTES[4], get(autocomplete))
+        .route(ROUTES[5], get(search_route))
         .with_state(Arc::new(data))
 }
 
@@ -254,12 +255,61 @@ async fn autocomplete(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
                 }
                 scoring.push(index::search::any(any));
             }
-            search::query(scoring, search::filters(&data, schema, &s.clean))
+            search::query(scoring, Vec::new(), search::filters(&data, schema, &s.clean))
         });
         let places: Vec<Value> = places.into_iter().map(|p| p.1).collect();
         features = search::features(&data, &s.clean, &places, |_, _| {});
     }
     envelope(&headers, s.clean, s.warnings, s.errors, features)
+}
+
+/// The `/v1/search` chain of `routes/v1.js`, simplified: `search::parse` in place of libpostal and the Parser,
+/// one query in place of the Fallback clauses, and `confidenceScore` as for `search_pelias_parser`.
+async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+    let header = headers.get(header::ACCEPT_LANGUAGE).and_then(|h| h.to_str().ok());
+    let s = sanitize::search(&q, header, &data.types, &[]);
+    let mut features = Vec::new();
+    if s.errors.is_empty() {
+        let text = s.clean.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+        let parsed = search::parse(&text);
+        let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
+        let hits = search::places(&data, &s.clean, &geo, |schema| text_query(&data, schema, &s.clean, &parsed));
+        let confidence = search::confidences(&parsed, &text, &hits);
+        let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
+        features = search::features(&data, &s.clean, &places, |i, f| {
+            f["properties"]["confidence"] = index::place::js_numbers(&json!(confidence[i]));
+        });
+    }
+    envelope(&headers, s.clean, s.warnings, s.errors, features)
+}
+
+/// The query of a parsed text: the address (street, then house number) or the name, then the Admin words.
+fn text_query(data: &Data, schema: &Schema, clean: &Map<String, Value>, p: &search::Parsed) -> Option<Box<dyn index::tantivy::query::Query>> {
+    use analysis::Analyzer;
+    use index::search as q;
+    let mut scoring = Vec::new();
+    match (&p.street, &p.housenumber) {
+        (Some(street), Some(number)) => {
+            // An address, or a venue with this name (`12 Monkeys`).
+            let address = search::query(
+                vec![q::match_all(schema, "address_street", Analyzer::Query, street, 1.0), q::match_all(schema, "address_number", Analyzer::Housenumber, number, 2.0)],
+                Vec::new(),
+                Vec::new(),
+            );
+            scoring.push(q::any(address.into_iter().chain(q::phrase(schema, "phrase_default", Analyzer::Query, &p.name, 3, 1.0)).collect()));
+        }
+        _ => scoring.push(q::phrase(schema, "phrase_default", Analyzer::Query, &p.name, 3, 1.0)),
+    }
+    scoring.extend(p.admin.iter().map(|w| {
+        q::any(index::PLACETYPES.iter().filter_map(|pt| q::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, w, 1.0)).collect())
+    }));
+    let should: Vec<_> = p
+        .postcode
+        .iter()
+        .flat_map(|z| [q::match_all(schema, "address_zip", Analyzer::Zip, z, 2000.0), q::match_all(schema, "parent_postalcode", Analyzer::Admin, z, 1.0)])
+        .flatten()
+        .collect();
+    search::query(scoring, should, search::filters(data, schema, clean))
 }
 
 /// `controller/coarse_reverse.js` with the lookup of `pelias/pip-service`: one WOF Place for the most granular

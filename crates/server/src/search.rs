@@ -61,8 +61,9 @@ pub fn filters(data: &Data, schema: &Schema, clean: &Map<String, Value>) -> Vec<
     out
 }
 
-/// The scoring clauses (all `must`) plus the filters, as one query. `None` if a clause has no field.
-pub fn query(scoring: Vec<Option<Box<dyn Query>>>, filters: Vec<Box<dyn Query>>) -> Option<Box<dyn Query>> {
+/// The scoring clauses (all `must`), the optional clauses (`should`, they add to the score) and the filters, as one
+/// query. `None` if a `must` clause has no field.
+pub fn query(scoring: Vec<Option<Box<dyn Query>>>, should: Vec<Box<dyn Query>>, filters: Vec<Box<dyn Query>>) -> Option<Box<dyn Query>> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
     for q in scoring {
         clauses.push((Occur::Must, q?));
@@ -70,6 +71,7 @@ pub fn query(scoring: Vec<Option<Box<dyn Query>>>, filters: Vec<Box<dyn Query>>)
     if clauses.is_empty() {
         return None;
     }
+    clauses.extend(should.into_iter().map(|q| (Occur::Should, q)));
     clauses.extend(filters.into_iter().map(|q| (Occur::Must, q)));
     Some(Box::new(BooleanQuery::new(clauses)))
 }
@@ -131,6 +133,92 @@ pub fn word_in_name_or_admin(schema: &Schema, word: &str) -> Option<Box<dyn Quer
     search::any(any)
 }
 
+/// The parts of a search text. shortcut: a few rules in place of libpostal and the Parser (D9); port them next.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parsed {
+    /// The text before the first comma.
+    pub name: String,
+    pub housenumber: Option<String>,
+    pub street: Option<String>,
+    pub postcode: Option<String>,
+    /// The words after the first comma, except the postcode.
+    pub admin: Vec<String>,
+}
+
+fn is_housenumber(w: &str) -> bool {
+    let digits = w.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && digits <= 5 && w[digits..].chars().all(|c| c.is_alphabetic() || c == '-' || c == '/') && w.len() - digits <= 2
+}
+
+pub fn parse(text: &str) -> Parsed {
+    let (head, tail) = text.split_once(',').unwrap_or((text, ""));
+    let mut p = Parsed { name: head.trim().to_owned(), ..Parsed::default() };
+    let words: Vec<&str> = head.split_whitespace().collect();
+    if words.len() > 1 {
+        // "12 Rue X" (first) or "Rue X 12" (last, as in Belgium).
+        if is_housenumber(words[0]) {
+            p.housenumber = Some(words[0].into());
+            p.street = Some(words[1..].join(" "));
+        } else if is_housenumber(words[words.len() - 1]) {
+            p.housenumber = Some(words[words.len() - 1].into());
+            p.street = Some(words[..words.len() - 1].join(" "));
+        }
+    }
+    for w in tail.split([' ', ',']).filter(|w| !w.is_empty()) {
+        if p.postcode.is_none() && w.len() >= 4 && w.len() <= 5 && w.chars().all(|c| c.is_ascii_digit()) {
+            p.postcode = Some(w.into());
+        } else {
+            p.admin.push(w.into());
+        }
+    }
+    p
+}
+
+/// `middleware/confidenceScore.js` with `relativeScores`, on the Places in the order of their score.
+pub fn confidences(parsed: &Parsed, text: &str, hits: &[(f32, Value)]) -> Vec<f64> {
+    let scores: Vec<f64> = hits.iter().map(|h| h.0 as f64).collect();
+    let n = scores.len().max(1) as f64;
+    let mean = scores.iter().sum::<f64>() / n;
+    let stdev = (scores.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / n).sqrt();
+    let stdev = if stdev < 0.01 { 0.0 } else { stdev };
+    let first = |v: &Value| v.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_lowercase);
+    hits.iter()
+        .map(|(score, p)| {
+            let a = &p["address"];
+            let abbr = |pt: &str| p["parent"][pt][0]["abbr"].as_str().map(str::to_lowercase);
+            if let Some(pc) = &parsed.postcode
+                && first(&a["zip"]).is_some_and(|z| z != *pc)
+            {
+                return 0.5;
+            }
+            let score = *score as f64;
+            let mut c = if score - mean > stdev { 1.0 } else { 0.0 };
+            c += if stdev < 0.01 { 0.0 } else { ((score - mean) / stdev + 10.0) / 16.0 };
+            let name = first(&p["name"]["default"]).unwrap_or_default();
+            c += if name == parsed.name.to_lowercase() || name == text.to_lowercase() { 1.0 } else { 0.7 };
+            c += if parsed.housenumber.is_some() && first(&a["number"]).is_none() { 0.0 } else { 1.0 };
+            c += match (&parsed.housenumber, &parsed.street) {
+                (Some(h), Some(st)) => {
+                    let m = |want: Option<&str>, got: Option<String>, enriched: bool| match (want, got) {
+                        (None, None) => if enriched { 0.0 } else { 1.0 },
+                        (Some(_), None) => 0.0,
+                        (None, Some(_)) => if enriched { 1.0 } else { 0.5 },
+                        (Some(w), Some(g)) => if w.to_lowercase() == g { 1.0 } else { 0.7 },
+                    };
+                    (m(Some(h), first(&a["number"]), false)
+                        + m(Some(st), first(&a["street"]), false)
+                        + m(parsed.postcode.as_deref(), first(&a["zip"]), true)
+                        + m(None, abbr("region"), true)
+                        + m(None, abbr("country"), true))
+                        / 5.0
+                }
+                _ => 1.0,
+            };
+            (c / 5.0 * 1000.0).round() / 1000.0
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +228,15 @@ mod tests {
         assert_eq!(split_tokens("grand pl"), (vec!["grand".into()], Some("pl".into())));
         assert_eq!(split_tokens("grand place "), (vec!["grand".into(), "place".into()], None));
         assert_eq!(split_tokens("a,b"), (vec!["a".into()], Some("b".into())));
+    }
+
+    #[test]
+    fn parse_texts() {
+        let p = parse("Rue de la Loi 16, 1000 Bruxelles");
+        assert_eq!((p.housenumber.as_deref(), p.street.as_deref(), p.postcode.as_deref()), (Some("16"), Some("Rue de la Loi"), Some("1000")));
+        assert_eq!(p.admin, ["Bruxelles"]);
+        let p = parse("12b Grote Markt");
+        assert_eq!((p.housenumber.as_deref(), p.street.as_deref()), (Some("12b"), Some("Grote Markt")));
+        assert_eq!(parse("Atomium").housenumber, None);
     }
 }
