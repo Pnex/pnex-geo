@@ -208,8 +208,8 @@ fn patch(r: &mut Vec<(String, String)>) {
 }
 
 /// `middleware/confidenceScoreFallback.js`. It executes for each query type: its test reads `res.meta.queryType`,
-/// which the controller never sets (D33). Thus it gives the `confidence` of all the search results.
-pub fn fallback_confidence(parsed_text: Option<&Map<String, Value>>, layer: &str) -> f64 {
+/// which the controller never sets (D33). Thus it gives the `confidence` and the `match_type` of all the search results.
+pub fn fallback_confidence(parsed_text: Option<&Map<String, Value>>, layer: &str) -> (f64, &'static str) {
     const RULES: [(&[&str], &[&str], &[&str]); 10] = [
         (&[], &["query"], &["venue"]),
         (&["query"], &["housenumber", "street"], &["address"]),
@@ -222,19 +222,20 @@ pub fn fallback_confidence(parsed_text: Option<&Map<String, Value>>, layer: &str
         (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough", "city", "county"], &["state"], &["region"]),
         (&["query", "housenumber", "street", "postalcode", "neighbourhood", "borough", "city", "county", "state"], &["country"], &["country"]),
     ];
-    let Some(t) = parsed_text else { return 0.1 };
+    let Some(t) = parsed_text else { return (0.1, "unknown") };
     let set = |k: &&str| t.get(*k).is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
     let fallback = RULES.iter().any(|(not, yes, layers)| !not.iter().any(set) && yes.iter().all(set) && !layers.contains(&layer));
     if !fallback {
-        return 1.0;
+        return (1.0, "exact");
     }
-    match layer {
+    let c = match layer {
         "venue" | "address" | "street" | "postalcode" => 0.8,
         "localadmin" | "locality" | "borough" | "neighbourhood" => 0.6,
         "macrocounty" | "county" => 0.4,
         "region" => 0.3,
         _ => 0.1,
-    }
+    };
+    (c, "fallback")
 }
 
 #[cfg(test)]

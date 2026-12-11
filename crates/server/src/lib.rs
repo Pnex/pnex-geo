@@ -483,8 +483,9 @@ async fn search_route(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q
         }
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |_, f| {
-            let c = search::fallback_confidence(Some(&parsed_text), f["properties"]["layer"].as_str().unwrap_or(""));
+            let (c, match_type) = search::fallback_confidence(Some(&parsed_text), f["properties"]["layer"].as_str().unwrap_or(""));
             f["properties"]["confidence"] = index::place::js_numbers(&json!(c));
+            f["properties"]["match_type"] = json!(match_type);
         });
         s.clean.insert("parsed_text".into(), Value::Object(parsed_text));
     }
@@ -566,8 +567,9 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
         }
         let places: Vec<Value> = hits.into_iter().map(|h| h.1).collect();
         features = search::features(&data, &s.clean, &places, |_, f| {
-            let c = search::fallback_confidence(Some(&t), f["properties"]["layer"].as_str().unwrap_or(""));
+            let (c, match_type) = search::fallback_confidence(Some(&t), f["properties"]["layer"].as_str().unwrap_or(""));
             f["properties"]["confidence"] = index::place::js_numbers(&json!(c));
+            f["properties"]["match_type"] = json!(match_type);
         });
         s.clean.insert("parsed_text".into(), Value::Object(t));
     }

@@ -49,9 +49,8 @@ pub fn geodisambiguation(clean: &Map<String, Value>, t: Option<&Map<String, Valu
 }
 
 /// `controller/placeholder.js` for `placeholderGeodisambiguation`: the Places of the Admin areas that Placeholder
-/// finds in the text. shortcut: the WOF documents of the Index in place of the documents that the controller makes
-/// from the Placeholder lineage, so the parents can differ when an area has more than one hierarchy; build the
-/// parents from `r.lineage` if a test shows a difference.
+/// finds in the text: the WOF documents of the Index, with the name, the parents, the population and the popularity
+/// of Placeholder, as the documents of `synthesizeDocs`.
 pub fn placeholder_places(data: &Data, clean: &Map<String, Value>, text: &str) -> Vec<(f32, Value)> {
     let mut out = Vec::new();
     for r in placeholder(data, clean, text, false) {
@@ -61,6 +60,11 @@ pub fn placeholder_places(data: &Data, clean: &Map<String, Value>, text: &str) -
             if let Some(name) = r.name.clone() {
                 p["name"] = json!({ "default": [name] });
             }
+            // `synthesizeDocs`: the parents of the Placeholder lineages (with their `abbr`), and no `addendum`.
+            p["parent"] = lineage_parents(&r, &search::strings(clean, "boundary.country"));
+            if let Some(o) = p.as_object_mut() {
+                o.remove("addendum");
+            }
             // `synthesizeDocs` takes the population and the popularity of Placeholder, for `pelias-sorting`.
             p["population"] = json!(r.population.filter(|n| *n >= 0));
             p["popularity"] = json!(r.popularity.filter(|n| *n >= 0));
@@ -69,6 +73,30 @@ pub fn placeholder_places(data: &Data, clean: &Map<String, Value>, text: &str) -
         }
     }
     out
+}
+
+/// `synthesizeDocs`: `doc.addParent` for each supported placetype with a name and an id, in each lineage of the
+/// countries of `boundary.country`.
+fn lineage_parents(r: &placeholder::SearchResult, countries: &[String]) -> Value {
+    const SUPPORTED: [&str; 15] = [
+        "continent", "empire", "country", "dependency", "macroregion", "region", "macrocounty", "county", "localadmin",
+        "locality", "borough", "neighbourhood", "postalcode", "ocean", "marinearea",
+    ];
+    let text = |v: &Option<Value>| v.as_ref().and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
+    let mut parent = Map::new();
+    for l in r.lineage.iter().flatten() {
+        let abbr = |pt: &str| l.get(pt).and_then(|p| text(&p.abbr));
+        if !countries.is_empty() && !abbr("country").is_some_and(|a| countries.contains(&a)) {
+            continue;
+        }
+        for (pt, p) in l.iter().filter(|(pt, _)| SUPPORTED.contains(&pt.as_str())) {
+            if let Some(name) = text(&p.name) {
+                let refs = parent.entry(pt.clone()).or_insert_with(|| json!([]));
+                refs.as_array_mut().expect("array").push(json!({ "id": p.id.to_string(), "name": name, "abbr": text(&p.abbr) }));
+            }
+        }
+    }
+    Value::Object(parent)
 }
 
 /// The Placeholder results that the controller keeps: a name, the asked layers (not with a street), and the
