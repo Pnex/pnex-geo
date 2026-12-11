@@ -86,7 +86,7 @@ fn property_different(a: Option<&Value>, b: Option<&Value>, normalizer: &dyn Fn(
     !strings(a).iter().any(|x| bs.contains(&normalizer(x)))
 }
 
-fn layer(p: &Value) -> &str {
+pub fn layer(p: &Value) -> &str {
     p["gid"].as_str().and_then(|g| g.split(':').nth(1)).unwrap_or("")
 }
 
@@ -113,7 +113,9 @@ fn parent_ids(p: &Value, pt: &str) -> Option<Value> {
 }
 
 fn parent_different(a: &Value, b: &Value) -> bool {
-    if !a["parent"].is_object() || !b["parent"].is_object() {
+    // A Place with no parent has an empty object: Elasticsearch stores `null`, which is not a plain object.
+    let parents = |p: &Value| p["parent"].as_object().is_some_and(|m| !m.is_empty());
+    if !parents(a) || !parents(b) {
         return false;
     }
     let us_state = |p: &Value| country_a(p) == "USA" && layer(p) == "region";
@@ -288,5 +290,14 @@ mod tests {
         assert_eq!(strip_word("City of London", "city"), "London");
         assert_eq!(strip_word("City of the Dead", "city"), "City of the Dead");
         assert_eq!(strip_word("Kansas City", "city"), "Kansas");
+    }
+
+    #[test]
+    fn no_parent_is_not_a_different_parent() {
+        let osm = json!({"gid": "openstreetmap:address:way/1", "name": {"default": ["12 Rue X"]},
+            "address": {"number": ["12"], "street": ["Rue X"], "zip": ["7070"]}, "parent": {"locality": [{"id": "1"}]}});
+        let oa = json!({"gid": "openaddresses:address:be/x:1", "name": {"default": ["12 Rue X"]},
+            "address": {"number": ["12"], "street": ["Rue X"], "zip": ["7070"]}, "parent": {}});
+        assert_eq!(dedupe(&[osm, oa], None, 10), [1]);
     }
 }
