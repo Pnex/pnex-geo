@@ -37,22 +37,35 @@ const EXPECTED: [&str; 19] = [
 
 /// `sanitizer/search.js` on the query parameters, in their order. `defaults` is `api.defaultParameters`.
 pub fn search(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
-    sanitize(query, accept_language, tm, defaults, false)
+    sanitize(query, accept_language, tm, defaults, Route::Search)
+}
+
+/// `sanitizer/structured_geocoding.js` on the other parameters, with the text of the structured fields: as `search`,
+/// without `_address_layer_filter`.
+pub fn structured(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
+    sanitize(query, accept_language, tm, defaults, Route::Structured)
+}
+
+#[derive(PartialEq)]
+enum Route {
+    Search,
+    Autocomplete,
+    Structured,
 }
 
 /// `sanitizer/autocomplete.js`: as `search`, but `_text_pelias_parser` sanitizes the text and sets `parsed_text`
 /// before `_address_layer_filter`.
 pub fn autocomplete(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)]) -> Sanitized {
-    sanitize(query, accept_language, tm, defaults, true)
+    sanitize(query, accept_language, tm, defaults, Route::Autocomplete)
 }
 
-fn sanitize(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)], parser: bool) -> Sanitized {
+fn sanitize(query: &[(String, String)], accept_language: Option<&str>, tm: &TypeMapping, defaults: &[(&str, &str)], route: Route) -> Sanitized {
     let mut s = Sanitized::default();
     let raw = collect(query, &GROUPS, defaults, &mut s);
     let get = |k: &str| raw.get(k);
 
     text(get("text"), &mut s);
-    if parser && s.errors.is_empty() {
+    if route == Route::Autocomplete && s.errors.is_empty() {
         let t = parser_text(get("text").unwrap_or(""));
         s.clean.insert("parser".into(), json!("pelias"));
         s.clean.insert("parsed_text".into(), Value::Object(crate::pelias_parser::parsed_text(&t)));
@@ -61,7 +74,9 @@ fn sanitize(query: &[(String, String)], accept_language: Option<&str>, tm: &Type
     size(get("size"), &mut s);
     targets("layers", get("layers"), &tm.layer_mapping, &mut s);
     targets("sources", get("sources"), &tm.source_mapping, &mut s);
-    address_layer_filter(tm, &mut s);
+    if route != Route::Structured {
+        address_layer_filter(tm, &mut s);
+    }
     sources_and_layers(tm, &mut s);
     s.clean.insert("private".into(), json!(get("private").is_some_and(|v| v == "true" || v == "1")));
     if let Err(e) = geo_search(&raw, &mut s.clean) {
@@ -318,6 +333,25 @@ fn targets(param: &str, raw: Option<&str>, map: &Mapping, s: &mut Sanitized) {
 
 fn list(s: &Sanitized, key: &str) -> Option<Vec<String>> {
     s.clean.get(key)?.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+}
+
+/// `_iso2_to_iso3` and `_city_name_standardizer` on the `parsed_text` of `/v1/search/structured`.
+/// shortcut: the ISO table of `isocountry`, as `boundary_country`.
+pub fn structured_parsed_text(t: &mut Map<String, Value>) {
+    if let Some(c) = t.get("country").and_then(Value::as_str)
+        && c.len() == 2
+        && let Ok(code) = isocountry::CountryCode::for_alpha2_caseless(c)
+    {
+        t.insert("country".into(), json!(code.alpha3()));
+    }
+    if let Some(city) = t.get("city").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        let city = city.to_lowercase();
+        let periods = regex::Regex::new(r"\b(mt|ft)\.").expect("regex").replace_all(&city, "$1 ").into_owned();
+        let mount_fort = regex::Regex::new(r"\b(mt|ft)\b").expect("regex").replace_all(&periods, |c: &regex::Captures| if &c[1] == "mt" { "mount" } else { "fort" }).into_owned();
+        // `replace(/\s+/, ' ')` has no `g` flag: only the first run of white space.
+        let city = regex::Regex::new(r"\s+").expect("regex").replacen(&mount_fort, 1, " ").trim_end().to_owned();
+        t.insert("city".into(), json!(city));
+    }
 }
 
 /// `sanitizer/_address_layer_filter.js`. The input is the `subject` of `parsed_text` (autocomplete), else the text.
@@ -661,5 +695,14 @@ mod address_filter_tests {
         assert_eq!(layers("6 Ru", true), Some(serde_json::json!(["street"])));
         assert_eq!(layers("6 Ru", false), None);
         assert_eq!(layers("6 Rue Neuve", true), None);
+    }
+
+    #[test]
+    fn structured_parsed_text() {
+        let mut t = serde_json::json!({"country": "be", "city": "Mt.  Saint  Ft Guibert "}).as_object().unwrap().clone();
+        super::structured_parsed_text(&mut t);
+        assert_eq!(t["country"], "BEL");
+        // Only the first run of white space, as `replace(/\s+/, ' ')`.
+        assert_eq!(t["city"], "mount saint  fort guibert");
     }
 }

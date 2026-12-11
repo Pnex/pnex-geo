@@ -544,8 +544,9 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
     }
     let mut rest: Vec<(String, String)> = q.iter().filter(|(k, _)| !STRUCTURED.iter().any(|(p, _)| p == k)).cloned().collect();
     rest.push(("text".into(), fields.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")));
-    let mut s = sanitize::search(&rest, header, &data.types, &data.defaults());
+    let mut s = sanitize::structured(&rest, header, &data.types, &data.defaults());
     s.clean.remove("text");
+    sanitize::structured_parsed_text(&mut parsed_text);
     if fields.is_empty() {
         s.errors.retain(|e| !e.contains("'text'"));
         let names: Vec<&str> = STRUCTURED.iter().map(|f| f.0).collect();
