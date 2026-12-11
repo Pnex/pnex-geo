@@ -123,6 +123,26 @@ pub fn split_tokens(text: &str) -> (Vec<String>, Option<String>) {
     (complete.to_vec(), Some(last.clone()))
 }
 
+/// The key of a name in `Data::admin_names`: its tokens after `peliasQuery`.
+pub fn key(name: &str) -> String {
+    analysis::analyze(analysis::Analyzer::Query, name).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ")
+}
+
+/// The Admin areas named in `text` (all the windows of 1 to 4 words, in all the languages), as a `should` clause on
+/// `parent_<placetype>_id` (a simple form of the Coarse geocoder, D32).
+pub fn admin_ids(data: &Data, schema: &Schema, text: &str, boost: f32) -> Option<Box<dyn Query>> {
+    let words: Vec<String> = key(text).split(' ').filter(|w| !w.is_empty()).map(String::from).collect();
+    let mut clauses: Vec<Box<dyn Query>> = Vec::new();
+    for len in 1..=words.len().min(4) {
+        for w in words.windows(len) {
+            for (pt, id) in data.admin_names.get(&w.join(" ")).into_iter().flatten() {
+                clauses.extend(search::terms(schema, &format!("parent_{pt}_id"), &[id.to_string()]));
+            }
+        }
+    }
+    search::any(clauses).map(|q| Box::new(index::tantivy::query::BoostQuery::new(q, boost)) as Box<dyn Query>)
+}
+
 /// The parts of a search text. shortcut: a few rules in place of libpostal and the Parser (D9); port them next.
 #[derive(Debug, Default, PartialEq)]
 pub struct Parsed {

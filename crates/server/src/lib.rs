@@ -27,6 +27,8 @@ pub struct Data {
     pub types: TypeMapping,
     /// The Admin areas of the coarse reverse (`pelias/pip-service`).
     pub admin: admin::AdminIndex,
+    /// The names of the Admin areas in all the languages, after `peliasQuery`, to their placetype and WOF id.
+    pub admin_names: HashMap<String, Vec<(String, i64)>>,
 }
 
 impl Data {
@@ -39,7 +41,17 @@ impl Data {
         }
         let searchers: Vec<_> = partitions.iter().map(|(r, s): &(IndexReader, Schema)| (r.searcher(), s.clone())).collect();
         let types = TypeMapping::discover(&searchers)?;
-        Ok(Data { partitions, translations, types, admin })
+        let mut admin_names: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+        for a in admin.areas() {
+            let names = std::iter::once(&a.name).chain(translations.get(&a.id).into_iter().flat_map(|t| t.values()));
+            for n in names {
+                let v = admin_names.entry(search::key(n)).or_default();
+                if !v.iter().any(|x| x.1 == a.id) {
+                    v.push((a.placetype.clone(), a.id));
+                }
+            }
+        }
+        Ok(Data { partitions, translations, types, admin, admin_names })
     }
 }
 
@@ -390,6 +402,11 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
             (None, None) => search::Parsed::default(),
         };
         parsed.postcode = get("postalcode");
+        // `structured_libpostal`: the house number and the street of `address` go to `parsed_text`.
+        if let (Some(h), Some(st), Some(Value::Object(t))) = (&parsed.housenumber, &parsed.street, s.clean.get_mut("parsed_text")) {
+            t.insert("housenumber".into(), json!(h));
+            t.insert("street".into(), json!(st));
+        }
         let geo = search::geo(&s.clean, 3.0, 2.0, 50.0);
         // With no venue and no address, the result is the most specific Admin area (`trimByGranularityStructured`).
         let layers: Vec<String> = if parsed.name.is_empty() {
@@ -425,6 +442,7 @@ async fn structured(State(data): State<Arc<Data>>, headers: HeaderMap, Query(q):
                     continue;
                 }
                 let mut any: Vec<_> = pts.iter().filter_map(|pt| iq::phrase(schema, &format!("parent_{pt}"), Analyzer::Admin, value, 0, 1.0)).collect();
+                any.extend(search::admin_ids(&data, schema, value, 5.0));
                 if parsed.name.is_empty() && pts.iter().any(|pt| layers.iter().any(|l| l == pt)) {
                     // The Admin area itself: its name.
                     any.extend(iq::phrase(schema, "phrase_default", Analyzer::Query, value, 0, 1.0));
@@ -487,6 +505,7 @@ fn text_query(data: &Data, schema: &Schema, clean: &Map<String, Value>, p: &sear
         .iter()
         .filter_map(|w| q::any(index::PLACETYPES.iter().filter_map(|pt| q::match_all(schema, &format!("parent_{pt}"), Analyzer::Admin, w, 1.0)).collect()))
         .collect();
+    should.extend(search::admin_ids(data, schema, &p.admin.join(" "), 5.0));
     should.extend(
         p.postcode
             .iter()
