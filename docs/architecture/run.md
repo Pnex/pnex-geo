@@ -278,4 +278,6 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
   - Without the edge n-grams (`e2`): −30 %, but a prefix query on the term dictionary is 57 times slower at p50 and 137 times at p95. The user must choose between the two. Measure the autocomplete parity of each option after the port of autocomplete.
   - The sorted doc ids (D51) permit an early stop only for an order by importance, not for the Pelias order.
   - Each indexed field costs one byte per document in fieldnorms, also with no value. 9 of the 16 placetypes are empty in Belgium. Measure them on the planet.
+- Open choice: on Belgium, only 6 of the 847 `acceptance-tests` pass on the Oracle (`docs/journal/2026-12-11-acceptance-tests-belgium.md`). Requirement 2 needs a test set of real Belgian queries, or a country with more tests.
+- The Fallback query of Pelias gives a result when only part of the words match. PNeX Pelias requires all the words: port it with the Parser.
 - Backlog (not designed): Photon API (`/api`, `/reverse`) on the same Index. Typo pre-filter with 64-bit letter masks. Word bloom filter per Partition. Load shedding (`503` with `Retry-After`, a new request of the same `session` replaces the old one). libpostal loaded only when `/v1/search` is on. Sealed accuracy benchmark against Pelias, Photon and Tachyon.
