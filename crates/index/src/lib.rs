@@ -10,6 +10,7 @@ use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{Index, IndexSettings, IndexSortByField, IndexWriter, Order, TantivyDocument};
 
 pub mod exp;
+pub mod phrase;
 pub mod place;
 pub mod reverse;
 pub mod search;

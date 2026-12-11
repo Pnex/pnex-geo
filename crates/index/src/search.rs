@@ -3,7 +3,7 @@
 
 use analysis::Analyzer;
 use tantivy::collector::TopDocs;
-use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, BoostQuery, Occur, Query, TermQuery};
 use tantivy::schema::{Field, IndexRecordOption, Schema};
 use tantivy::{DocAddress, Searcher, Term};
 
@@ -22,24 +22,23 @@ pub fn match_all(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, b
     match_min(schema, field, analyzer, text, |n| n, boost)
 }
 
-/// `match_phrase` with `slop`: one term, or a phrase of all the tokens.
+/// `match_phrase` with `slop`: one term, or the phrase of Elasticsearch (`phrase::Phrase`), where the synonyms of
+/// one position are one slot.
 pub fn phrase(schema: &Schema, field: &str, analyzer: Analyzer, text: &str, slop: u32, boost: f32) -> Option<Box<dyn Query>> {
-    // Tokens at the same position (synonyms of the query) keep the first one.
-    let mut terms: Vec<(usize, Term)> = Vec::new();
+    let mut slots: Vec<(u32, Vec<Term>)> = Vec::new();
     for (p, w) in tokens(analyzer, text) {
-        if !terms.iter().any(|(q, _)| *q == p) {
-            terms.push((p, term(schema, field, &w)?));
+        let t = term(schema, field, &w)?;
+        match slots.iter_mut().find(|(q, _)| *q as usize == p) {
+            Some((_, v)) => v.push(t),
+            None => slots.push((p as u32, vec![t])),
         }
     }
-    // A PhraseQuery panics with fewer than 2 terms.
-    let q: Box<dyn Query> = match terms.len() {
+    let q: Box<dyn Query> = match slots.len() {
         0 => return None,
-        1 => Box::new(TermQuery::new(terms.pop()?.1, IndexRecordOption::WithFreqs)),
-        _ => {
-            let mut q = PhraseQuery::new_with_offset(terms);
-            q.set_slop(slop);
-            Box::new(q)
-        }
+        // shortcut: synonyms at the only position keep the first one, Elasticsearch builds a `SynonymQuery`
+        // (idf of the max doc freq, sum of the freqs); port it if a single-word phrase of synonyms ranks wrong.
+        1 => Box::new(TermQuery::new(slots.swap_remove(0).1.swap_remove(0), IndexRecordOption::WithFreqs)),
+        _ => Box::new(crate::phrase::Phrase::new(slots, slop)),
     };
     Some(Box::new(BoostQuery::new(q, boost)))
 }
