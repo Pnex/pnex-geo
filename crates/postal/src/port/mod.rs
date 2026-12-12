@@ -5,6 +5,7 @@ pub mod bin;
 pub mod crf;
 pub mod dictionary;
 pub mod normalize;
+pub mod parser;
 pub mod scanner;
 pub mod search;
 pub mod token;
@@ -27,6 +28,7 @@ pub struct Parser {
     pub postal_codes: Trie,
     /// Edges postal code id → admin phrase id.
     pub postal_code_contexts: Graph,
+    pub dictionary: dictionary::Dictionary,
 }
 
 impl Parser {
@@ -43,6 +45,7 @@ impl Parser {
         let mut c = Cursor::new(open(&dir.join("address_parser_postal_codes.dat"))?);
         let postal_codes = Trie::read(&mut c)?;
         let postal_code_contexts = Graph::read(&mut c)?;
+        let dictionary = dictionary::Dictionary::load(datadir)?;
         Ok(Parser {
             crf,
             vocab,
@@ -50,6 +53,7 @@ impl Parser {
             phrase_types,
             postal_codes,
             postal_code_contexts,
+            dictionary,
         })
     }
 }

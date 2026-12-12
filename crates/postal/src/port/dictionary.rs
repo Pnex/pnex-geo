@@ -118,7 +118,6 @@ mod tests {
         a: *mut T,
     }
     unsafe extern "C" {
-        fn libpostal_setup_datadir(dir: *mut c_char) -> bool;
         fn search_address_dictionaries_tokens_with_phrases(
             s: *mut c_char,
             t: *mut CArray<CToken>,
@@ -143,8 +142,7 @@ mod tests {
         let Ok(dir) = std::env::var("LIBPOSTAL_DATA") else {
             return;
         };
-        let d = CString::new(dir.clone()).unwrap();
-        assert!(unsafe { libpostal_setup_datadir(d.as_ptr() as *mut _) });
+        crate::setup(&dir).unwrap();
         let dict = super::Dictionary::load(std::path::Path::new(&dir)).unwrap();
         let (mut bad, mut n, mut found) = (0, 0, 0);
         let mut report = |what: &str,

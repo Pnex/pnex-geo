@@ -57,6 +57,9 @@ static PARSER: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Loads the model of `datadir` (the folder with `address_parser/`). Later calls change nothing.
 pub fn setup(datadir: &str) -> Result<(), String> {
+    // Two loads at the same time crash libpostal.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().map_err(|e| e.to_string())?;
     if PARSER.get().is_some() {
         return Ok(());
     }

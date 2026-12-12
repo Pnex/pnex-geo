@@ -294,11 +294,9 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Parser port: 2 to 3 weeks (estimate of the analysis). Use `indexmap`: the JS result depends on the order of the object keys.
 - libpostal (crate `postal`): the 5 functions of the parser, declared by hand. The build links `libpostal.a` from `LIBPOSTAL_DIR`. Without the file, the crate builds with stubs and libpostal is absent. `LIBPOSTAL_DATA` names the model folder. The model loads in 7 s, in a background thread. A Mutex permits one parse at a time: check thread safety, then remove it.
 - Parser (crate `parser`): a port of `pelias/parser` 5.0.0. On 5,518 texts, it gives the same solutions as the JS Parser (`tools/parser_compare.py`), 5 times faster. On the 337 texts where the Oracle uses the Parser, the `parsed_text` is the same 333 times. In the 4 other cases, libpostal and the Fallback query of PNeX Pelias find a result. Autocomplete uses it as its text sanitizer, before `_address_layer_filter`, as in Pelias. Then `_tokenizer` and the views `admin_multi_match_first` and `admin_multi_match_last` use its `parsed_text`.
-- libpostal in Rust (D52). The module `postal::port` reads the files of `address_parser/` in place, with a memory map: the model loads in 10 ms. Its CRF gives the labels of the C library from the same features on 9,368 texts (example `port_crf`). Next steps, in this order:
-  1. Port the steps before the CRF: the normalization, the tokenizer, the dictionary phrases and the features of `address_parser_features`. Compare each step with its C function in `libpostal.a`.
-  2. Compare `parse_address` with the C library on the texts of `tools/parser_corpus.py` and of `tools/compare_text.py`: the same labels.
-  3. Remove the FFI, `LIBPOSTAL_DIR` and the Mutex of the crate `postal`. Measure the memory.
-  4. Port `expand_address` for the interpolation.
+- libpostal in Rust (D52). The module `postal::port` reads the model files in place, with a memory map. The model loads in 30 ms. `Parser::parse` gives the same result as `parse_address` of the C library on 13,444 texts. The example `port_parse` and the test `parse_as_c` compare the two. Next steps, in this order:
+  1. Use `Parser::parse` in the server. Remove the FFI, `LIBPOSTAL_DIR` and the Mutex of the crate `postal`. Measure the memory and the latency.
+  2. Port `expand_address` for the interpolation.
 - Open question for D52: keep the published model files of libpostal, or train the model again from new data.
 - Measure p95 latency in each Cache mode, with `tools/load` (`k6`). On the local disk, without the Cache, the p95 is 19 ms to 44 ms on the text routes (journal `2026-12-11-load-test-all-routes.md`).
 - Interpolation size: Pelias uses about 176 GB for the planet, and its temporary files filled the production disk (analysis journal §7). Measure our size on France. Do not copy the address points into a second store: the address Places are already in the Index.

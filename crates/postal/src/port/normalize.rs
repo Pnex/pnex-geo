@@ -194,7 +194,6 @@ mod tests {
     unsafe extern "C" {
         fn normalize_string_latin(s: *mut c_char, len: usize, options: u64) -> *mut c_char;
         fn transliterate(name: *mut c_char, s: *mut c_char, len: usize) -> *mut c_char;
-        fn libpostal_setup_datadir(dir: *mut c_char) -> bool;
         fn free(p: *mut c_void);
         fn cstring_array_new() -> *mut c_void;
         fn cstring_array_destroy(a: *mut c_void);
@@ -214,8 +213,7 @@ mod tests {
         let Ok(dir) = std::env::var("LIBPOSTAL_DATA") else {
             return false;
         };
-        let d = CString::new(dir).unwrap();
-        unsafe { libpostal_setup_datadir(d.as_ptr() as *mut _) }
+        crate::setup(&dir).is_ok()
     }
 
     fn take(p: *mut c_char) -> Option<String> {

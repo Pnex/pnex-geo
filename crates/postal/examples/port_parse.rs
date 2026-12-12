@@ -1,6 +1,6 @@
-//! Differential check of the CRF of the port (D52): the C parser prints the features of each token, then
-//! the port predicts the labels from these features. The labels must be the same as the labels of C.
-//! Usage: `LIBPOSTAL_DATA=<dir> cargo run --release -p postal --example port_crf -- corpus.jsonl`
+//! Differential check of the port (D52) with the C library, for each text: the features of each token (C
+//! prints them), the labels of the CRF from the features of C, and the result of `parse_address`.
+//! Usage: `LIBPOSTAL_DATA=<dir> cargo run --release -p postal --example port_parse -- corpus.jsonl`
 //! (one JSON string, or an object with `text`, per line).
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::{BufRead, Read, Seek};
@@ -45,15 +45,16 @@ fn main() {
         .write(true)
         .create(true)
         .truncate(true)
-        .open(std::env::temp_dir().join("port_crf.features"))
+        .open(std::env::temp_dir().join("port_parse.features"))
         .unwrap();
     let (mut same, mut n, mut bypass) = (0, 0, 0);
+    let (mut same_features, mut same_parse, mut shown) = (0, 0, 0);
     for text in &texts {
         let ct = CString::new(text.replace('\0', " ")).unwrap();
         out.set_len(0).unwrap();
         out.rewind().unwrap();
         // SAFETY: stdout is redirected to the file during the C call, then restored.
-        let labels: Vec<String> = unsafe {
+        let (labels, c_parse): (Vec<String>, Vec<(String, String)>) = unsafe {
             fflush(std::ptr::null_mut());
             let saved = dup(1);
             dup2(std::os::fd::AsRawFd::as_raw_fd(&out), 1);
@@ -64,14 +65,23 @@ fn main() {
             );
             fflush(std::ptr::null_mut());
             dup2(saved, 1);
-            (0..(*r).n)
-                .map(|i| {
-                    CStr::from_ptr(*(*r).labels.add(i))
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect()
+            let get = |p: *mut *mut c_char, i: usize| {
+                CStr::from_ptr(*p.add(i)).to_string_lossy().into_owned()
+            };
+            (
+                (0..(*r).n).map(|i| get((*r).labels, i)).collect(),
+                (0..(*r).n)
+                    .map(|i| (get((*r).labels, i), get((*r).components, i)))
+                    .collect(),
+            )
         };
+        let ours_parse = parser.parse(text);
+        if ours_parse == c_parse {
+            same_parse += 1;
+        } else if shown < 15 {
+            shown += 1;
+            println!("parse {text:?}\n  c:    {c_parse:?}\n  port: {ours_parse:?}");
+        }
         let mut s = String::new();
         out.rewind().unwrap();
         out.read_to_string(&mut s).unwrap();
@@ -97,6 +107,55 @@ fn main() {
             bypass += 1;
             continue;
         }
+        let c_lines: Vec<&str> = s.lines().filter(|l| l.starts_with("{ ")).collect();
+        let ours_lines: Vec<String> = parser
+            .all_features(text)
+            .iter()
+            .map(|(f, p)| {
+                let mut v: Vec<String> = f
+                    .iter()
+                    .map(|x| String::from_utf8_lossy(x).into_owned())
+                    .collect();
+                v.extend(
+                    p.iter()
+                        .map(|x| format!("prev tag+{}", String::from_utf8_lossy(x))),
+                );
+                format!("{{ {} }}", v.join(", "))
+            })
+            .collect();
+        if ours_lines == c_lines {
+            same_features += 1;
+        } else if shown < 15 {
+            shown += 1;
+            for (k, (a, b)) in c_lines.iter().zip(ours_lines.iter()).enumerate() {
+                if a != b {
+                    let (sa, sb): (
+                        std::collections::BTreeSet<&str>,
+                        std::collections::BTreeSet<&str>,
+                    ) = (
+                        a.trim_matches(|c| c == '{' || c == '}' || c == ' ')
+                            .split(", ")
+                            .collect(),
+                        b.trim_matches(|c| c == '{' || c == '}' || c == ' ')
+                            .split(", ")
+                            .collect(),
+                    );
+                    println!(
+                        "features {text:?} token {k}\n  only c:    {:?}\n  only port: {:?}",
+                        sa.difference(&sb).collect::<Vec<_>>(),
+                        sb.difference(&sa).collect::<Vec<_>>()
+                    );
+                    break;
+                }
+            }
+            if c_lines.len() != ours_lines.len() {
+                println!(
+                    "features {text:?}: {} tokens in C, {} in the port",
+                    c_lines.len(),
+                    ours_lines.len()
+                );
+            }
+        }
         let mut ours: Vec<String> = parser
             .crf
             .predict(&features)
@@ -111,5 +170,8 @@ fn main() {
             println!("{text:?}\n  c:    {labels:?}\n  port: {ours:?}");
         }
     }
-    println!("{n} texts through the CRF: same labels {same}; {bypass} texts without the CRF");
+    println!(
+        "{n} texts through the CRF: same features {same_features}, same labels from the C features {same}; {bypass} texts without the CRF"
+    );
+    println!("{} texts: same parse_address {same_parse}", texts.len());
 }
