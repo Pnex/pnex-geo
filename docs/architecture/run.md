@@ -187,7 +187,7 @@ stateDiagram-v2
 - **D39 Readiness per Component.** The HTTP port opens first. Each route waits only for its own Components. A slow Component does not block the others.
 - **D51 Compact Index storage.** The `doc` field is in postcard with the docstore in zstd. The doc ids follow `rank` (popularity, then population). The raw fields have no fieldnorms. The edge n-grams stay. Result on Belgium: −21 %, same parity (journal `2026-12-11-index-size-belgium.md`).
 - **D52 Port libpostal to Rust.** The C library has had no new version for 9 years. The crate `postal` gives `parse_address` in Rust, with the same results on the published model files. It replaces the FFI of D9. It is temporary: the parser of D53 replaces it. `expand_address` is not ported.
-- **D53 A new address parser, not libpostal.** A current machine learning model, trained on current open data, replaces libpostal: its code, its model of 2017 and its file formats. It must execute on CPU only, with no GPU. It must be more accurate than libpostal on a test set with known answers. The parse does not need the same result as Pelias. The port of D52 stays only until the new parser passes this test.
+- **D53 A new address parser, not libpostal.** A current machine learning model, trained on current open data, replaces libpostal: its code, its model of 2017 and its file formats. It must execute on CPU only, with no GPU. It must be more accurate than libpostal on a test set with known answers. The parse does not need the same result as Pelias. libpostal is set aside: its model is too old, and a current model is more accurate on Belgium (98.6 % against 93.9 %). The new parser is slower than the C library. Its speed is a later optimization. The port of D52 stays only until the new parser replaces it in the server.
 
 ## 6. Interfaces
 
@@ -297,8 +297,8 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Parser (crate `parser`): a port of `pelias/parser` 5.0.0. On 5,518 texts, it gives the same solutions as the JS Parser (`tools/parser_compare.py`), 5 times faster. On the 337 texts where the Oracle uses the Parser, the `parsed_text` is the same 333 times. In the 4 other cases, libpostal and the Fallback query of PNeX Pelias find a result. Autocomplete uses it as its text sanitizer, before `_address_layer_filter`, as in Pelias. Then `_tokenizer` and the views `admin_multi_match_first` and `admin_multi_match_last` use its `parsed_text`.
 - libpostal in Rust (D52). `postal::parse` gives the same result as `parse_address` of the C library on 13,444 texts. The example `port_parse` and the test `parse_as_c` compare the two. No more work on the port: D53 replaces it.
 - New parser (D53), in this order:
-  1. Target: libpostal gives all the fields correct for 93.9 % of 13,358 Belgian addresses with known answers (journal `2026-12-12-parser-test-set-belgium.md`, example `eval`).
-  2. Train a small neural model for CPU (`candle` or `ort`) on current OSM and OA data. Limits: 1 ms per parse, less than 200 MiB.
+  1. Test set: 13,358 Belgian addresses with known answers. libpostal gives all the fields correct for 93.9 % of them (journal `2026-12-12-parser-test-set-belgium.md`, example `eval`).
+  2. The crate `addrparse` is the new parser: a small transformer on CPU, trained in Rust with `candle` on the BOSA OA addresses. With 20,000 training texts, it gives all the fields correct for 98.6 % of the test set. Size: 34 MB. Latency: 116 µs per parse, against 9 µs for libpostal in C. Make it faster later.
   3. Replace the crate `postal`. Remove the libpostal model from the Artifact and the port of D52.
   4. The user must choose the scope of the training data: the world, Europe or the countries of the Artifact.
   5. Interpolation: Pelias uses `expand_address` for the street forms. Choose what replaces it.
