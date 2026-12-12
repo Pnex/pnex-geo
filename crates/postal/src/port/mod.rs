@@ -3,6 +3,8 @@
 
 pub mod bin;
 pub mod crf;
+pub mod scanner;
+pub mod token;
 pub mod trie;
 
 use bin::{Cursor, Graph, open};

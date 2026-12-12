@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 memmap2 = "0.9"
+regex-automata = "0.4"
 
 [dev-dependencies]
 serde_json = { workspace = true }
