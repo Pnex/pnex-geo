@@ -761,19 +761,19 @@ impl Parser {
     }
 }
 
-#[cfg(all(test, not(postal_absent)))]
+#[cfg(all(test, feature = "c-oracle"))]
 mod tests {
     #[test]
     fn parse_as_c() {
         let Ok(dir) = std::env::var("LIBPOSTAL_DATA") else {
             return;
         };
-        crate::setup(&dir).unwrap();
+        crate::c::setup(&dir).unwrap();
         let parser = super::Parser::load(std::path::Path::new(&dir)).unwrap();
         let (mut n, mut bad) = (0, 0);
         for text in crate::port::scanner::tests::texts() {
             let text = text.replace('\0', " ");
-            let (ours, theirs) = (parser.parse(&text), crate::parse(&text).unwrap());
+            let (ours, theirs) = (parser.parse(&text), crate::c::parse(&text).unwrap());
             n += 1;
             if ours != theirs {
                 bad += 1;

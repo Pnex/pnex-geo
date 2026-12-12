@@ -88,7 +88,7 @@ pub const ROUTES: [&str; 13] = [
 const ATTRIBUTION: &str = include_str!("attribution.html");
 
 pub fn router(data: Data) -> Router {
-    // The model loads in a background thread (about 7 s); `/v1/search` goes to the Parser until it is ready.
+    // The model loads in a background thread (about 30 ms); `/v1/search` goes to the Parser until it is ready.
         if let Ok(dir) = std::env::var("LIBPOSTAL_DATA") {
         std::thread::spawn(move || {
             if let Err(e) = postal::setup(&dir) {

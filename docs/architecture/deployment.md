@@ -13,7 +13,7 @@ pnex-geo has two container images: one for the Run and one for the Build. The Ru
 
 ## 2. Concepts
 
-- **Run image**: the image of the Run. It contains the static `geo` binary with libpostal and Valhalla linked, and nothing else.
+- **Run image**: the image of the Run. It contains the static `geo` binary with Valhalla linked, and nothing else.
 - **Build image**: the Toolbox image of `build.md` §2. It contains `geo`, `osmium-tool`, the Valhalla tools, `imdl`, Node.js, `pelias/acceptance-tests` and the `Taskfile.yml`.
 - **Build pool**: the Kubernetes nodes of the Build. They have a large local NVMe and scale to zero between two Builds.
 - **Artifact change**: a new value of `GEO_ARTIFACT`, or a new key in the Channel (`storage.md` §3.3).
@@ -40,7 +40,7 @@ One `Dockerfile` with three targets:
 
 | Target | Base | Content | Use |
 |---|---|---|---|
-| `builder` | Rust image | compile `geo` and libpostal (static link) | not published |
+| `builder` | Rust image | compile `geo` and Valhalla (static link) | not published |
 | `run` | `gcr.io/distroless/cc` or `scratch` | `geo` only | Run |
 | `build` | Debian slim | `geo`, `osmium-tool`, Valhalla tools, `imdl`, Node.js, `acceptance-tests`, `task` | Build |
 
@@ -67,7 +67,7 @@ flowchart TD
 - **Run**: a `Deployment`.
   - Liveness probe on `/health/live`, readiness probe on `/health/ready`, startup probe with a long limit for the first Cache load.
   - `GEO_CACHE_DIR` on a local volume (`emptyDir` on local SSD). The Cache is a cache: a new pod can start with an empty folder.
-  - Memory request = `GEO_CACHE_MEMORY` + 2 GiB (libpostal) + the Pinned parts. Memory limit = request + 10 %.
+  - Memory request = `GEO_CACHE_MEMORY` + 1.2 GiB (libpostal model) + the Pinned parts. Memory limit = request + 10 %.
   - Rolling update with `maxUnavailable: 0`. An Artifact change is a rolling update: the new pods become ready before the old pods stop.
   - S3 credentials in a `Secret`. The other env vars in a `ConfigMap`.
 - **Build**: a `CronJob` with `concurrencyPolicy: Forbid`, on the Build pool. The job executes `task build WEEK=<week>`. The work folder is on the local NVMe of the node (`emptyDir`), so it disappears with the pod (`build.md` D40).
@@ -103,6 +103,6 @@ flowchart TD
 ## 7. Remaining work
 
 - The user must choose the registry and the cluster (provider, node types of the Build pool).
-- Static link of libpostal with musl, or glibc with distroless `cc`: test both.
+- Static link of Valhalla with musl, or glibc with distroless `cc`: test both.
 - Measure the start time of a Run pod (Cache mode `disk` and `blocks`) to set the startup probe limit.
 - Write the `Dockerfile` and the Helm chart when the Cargo workspace exists. Test the chart with `helm lint` and a `kind` cluster in CI.

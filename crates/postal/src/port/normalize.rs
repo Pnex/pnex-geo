@@ -187,7 +187,7 @@ pub fn normalize_token(out: &mut String, text: &str, t: Token, options: u64) {
     }
 }
 
-#[cfg(all(test, not(postal_absent)))]
+#[cfg(all(test, feature = "c-oracle"))]
 mod tests {
     use std::ffi::{CStr, CString, c_char, c_void};
 
@@ -213,7 +213,7 @@ mod tests {
         let Ok(dir) = std::env::var("LIBPOSTAL_DATA") else {
             return false;
         };
-        crate::setup(&dir).is_ok()
+        crate::c::setup(&dir).is_ok()
     }
 
     fn take(p: *mut c_char) -> Option<String> {

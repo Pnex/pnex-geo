@@ -1,6 +1,6 @@
 //! Differential check of the port (D52) with the C library, for each text: the features of each token (C
 //! prints them), the labels of the CRF from the features of C, and the result of `parse_address`.
-//! Usage: `LIBPOSTAL_DATA=<dir> cargo run --release -p postal --example port_parse -- corpus.jsonl`
+//! Usage: `LIBPOSTAL_DATA=<dir> cargo run --release -p postal --features c-oracle --example port_parse -- corpus.jsonl`
 //! (one JSON string, or an object with `text`, per line).
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::{BufRead, Read, Seek};
@@ -36,10 +36,44 @@ fn main() {
                 v => v["text"].as_str().unwrap_or_default().to_string(),
             })
             .collect();
-    postal::setup(&data).unwrap();
     let t0 = std::time::Instant::now();
     let parser = postal::port::Parser::load(std::path::Path::new(&data)).unwrap();
     eprintln!("port model load: {:?}", t0.elapsed());
+    // Memory and latency, before the comparison (C prints its features in the comparison).
+    let rss = || {
+        let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        s.lines()
+            .filter(|l| l.starts_with("RssAnon") || l.starts_with("RssFile"))
+            .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let r0 = rss();
+    let t = std::time::Instant::now();
+    texts.iter().for_each(|x| drop(parser.parse(x)));
+    eprintln!(
+        "port, first pass (page faults of the memory map): {:?} per text",
+        t.elapsed() / texts.len().max(1) as u32
+    );
+    let t = std::time::Instant::now();
+    texts.iter().for_each(|x| drop(parser.parse(x)));
+    eprintln!(
+        "port: {:?} per text; RSS {r0} -> {}",
+        t.elapsed() / texts.len().max(1) as u32,
+        rss()
+    );
+    let r0 = rss();
+    let t = std::time::Instant::now();
+    postal::c::setup(&data).unwrap();
+    let load = t.elapsed();
+    texts.iter().for_each(|x| drop(postal::c::parse(x)));
+    let t = std::time::Instant::now();
+    texts.iter().for_each(|x| drop(postal::c::parse(x)));
+    eprintln!(
+        "C: load {load:?}, {:?} per text; RSS {r0} -> {}",
+        t.elapsed() / texts.len().max(1) as u32,
+        rss()
+    );
     let mut out = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

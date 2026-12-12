@@ -177,7 +177,7 @@ The `geo` build commands write to the Bucket with multipart uploads. An object k
 | `AWS_ENDPOINT_URL` | S3-compatible endpoint (Garage, Scaleway, MinIO, …) | AWS |
 | `AWS_ALLOW_HTTP` | `true` for a local endpoint without TLS | `false` |
 
-libpostal uses about 2 GiB of RAM in addition to the Memory tier. Thus a machine needs at least `GEO_CACHE_MEMORY` + 2 GiB + the Pinned parts.
+The libpostal model uses about 1.2 GiB of page cache (memory map) in addition to the Memory tier. Thus a machine needs at least `GEO_CACHE_MEMORY` + 1.2 GiB + the Pinned parts.
 
 Sizes accept the `KiB`, `MiB`, `GiB` and `TiB` units. The `AWS_*` vars are the standard vars that `object_store` reads.
 

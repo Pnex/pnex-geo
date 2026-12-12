@@ -99,7 +99,7 @@ impl Dictionary {
     }
 }
 
-#[cfg(all(test, not(postal_absent)))]
+#[cfg(all(test, feature = "c-oracle"))]
 mod tests {
     use crate::port::normalize::{normalize_string, token_options};
     use crate::port::search::Phrase;
@@ -142,7 +142,7 @@ mod tests {
         let Ok(dir) = std::env::var("LIBPOSTAL_DATA") else {
             return;
         };
-        crate::setup(&dir).unwrap();
+        crate::c::setup(&dir).unwrap();
         let dict = super::Dictionary::load(std::path::Path::new(&dir)).unwrap();
         let (mut bad, mut n, mut found) = (0, 0, 0);
         let mut report = |what: &str,

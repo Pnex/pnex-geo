@@ -58,7 +58,7 @@ impl Parser {
     }
 }
 
-#[cfg(all(test, not(postal_absent)))]
+#[cfg(all(test, feature = "c-oracle"))]
 mod tests {
     use std::ffi::{CString, c_char, c_void};
 

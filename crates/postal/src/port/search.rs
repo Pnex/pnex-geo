@@ -619,7 +619,7 @@ fn common_prefix_len(a: &[u8], b: &[u8], len: usize) -> usize {
     }
 }
 
-#[cfg(all(test, not(postal_absent)))]
+#[cfg(all(test, feature = "c-oracle"))]
 pub(crate) mod tests {
     use super::{Phrase, Token};
     use crate::port::normalize::{normalize_string, normalize_token, token_options};

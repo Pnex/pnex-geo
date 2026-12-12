@@ -68,10 +68,10 @@ PNeX Pelias is part of the PNeX vision. Your sources, your server, your data: a 
 | `/v1/search/structured` under load (16 users) | 183 req/s, p95 266 ms | 1,432 req/s, p95 18.9 ms | ×7.8 |
 | `/v1/place` under load (16 users) | 1,000 req/s, p95 19.8 ms | 24,303 req/s, p95 1.4 ms | ×24 |
 | `/v1/reverse` under load (16 users) | 145 req/s, p95 194 ms | 1,114 req/s, p95 26.5 ms | ×7.7 |
-| Memory at idle | 4.4 GiB (6 containers) | 1.9 GiB (1 process), mostly the libpostal model | ×2.3 less |
-| Memory under load | 4.7 GiB | 4.0 GiB, with the index pages in the OS cache | — |
+| Memory at idle | 4.4 GiB (6 containers) | 137 MiB (1 process). The libpostal model is a memory map: up to 1.2 GiB of page cache when it is used | ×33 less |
+| Memory under load | 4.7 GiB | 4.0 GiB, with the index pages in the OS cache (C libpostal, before the port) | — |
 | Index size | 3.0 GiB (Elasticsearch) | 2.9 GiB (tantivy) | — |
-| Server start | — | 2.6 s, then 15 s more for the libpostal model | — |
+| Server start | — | 3.3 s, libpostal included | — |
 
 #### Parity with Pelias
 
@@ -98,7 +98,7 @@ The details are in [`docs/journal/`](docs/journal/).
 #### What works today
 
 - All the routes of the Pelias API: `/v1/search`, `/v1/autocomplete`, `/v1/search/structured`, `/v1/place`, `/v1/reverse` and `/v1/nearby`, with `lang` and `Accept-Language`.
-- libpostal, the address parser of Pelias and Placeholder, in the same process.
+- libpostal, the address parser of Pelias and Placeholder, ported to Rust: the same results as the C library, in the same process.
 - The Build of Belgium: ingest of all the sources, then the index.
 
 - A web Dashboard at `/ui`, in French and English, with a light and a dark theme. It puts together the Pelias tools: a search page with a map, a page that compares two servers and the API reference. See [`docs/architecture/ui.md`](docs/architecture/ui.md).

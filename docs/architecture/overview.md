@@ -8,7 +8,7 @@
 
 ## 1. Summary
 
-pnex-geo is the repository of two Products in Rust: PNeX Pelias (geocoder) and PNeX Valhalla (routing) (D48). PNeX Pelias replaces the Pelias stack: about 60 repositories, Node.js services and an Elasticsearch cluster. PNeX Valhalla replaces the Valhalla services, the Valhalla tools and their side files (`routing.md`). The C and C++ parts are libraries linked in the binary: libpostal (D9) and Valhalla (D49). One binary does all the work: it ingests the sources, builds the Artifacts and serves the APIs. Each week, one Artifact per Product goes on S3 and in a torrent. The target users are teams that operate Pelias or Valhalla today, and people who want these services without a cluster.
+pnex-geo is the repository of two Products in Rust: PNeX Pelias (geocoder) and PNeX Valhalla (routing) (D48). PNeX Pelias replaces the Pelias stack: about 60 repositories, Node.js services and an Elasticsearch cluster. PNeX Valhalla replaces the Valhalla services, the Valhalla tools and their side files (`routing.md`). The C++ part is a library linked in the binary: Valhalla (D49). libpostal is ported to Rust (D52). One binary does all the work: it ingests the sources, builds the Artifacts and serves the APIs. Each week, one Artifact per Product goes on S3 and in a torrent. The target users are teams that operate Pelias or Valhalla today, and people who want these services without a cluster.
 
 ## 2. Concepts
 
@@ -75,7 +75,7 @@ The binary `geo` has one command per group of Stages, plus `run`. The `Taskfile.
 |---|---|---|
 | HTTP API | `api`, `query`, `sorting`, `labels` | crate `server` (axum) |
 | Search database | Elasticsearch, `schema`, `dbclient` | tantivy, in the binary (D6) |
-| Query parser | `parser`, `libpostal-service` | libpostal through FFI in the binary, plus a port of `parser` (D9) |
+| Query parser | `parser`, `libpostal-service` | port of libpostal in the binary, plus a port of `parser` (D9, D52) |
 | Coarse geocoder | `placeholder` | crate `coarse`, port of placeholder (D32) |
 | Point-in-polygon | `pip-service`, `wof-admin-lookup` | crate `admin` (D8) |
 | Interpolation | `interpolation` | projected addresses in the Artifact (`run.md` §3.4) |
@@ -92,7 +92,7 @@ The binary `geo` has one command per group of Stages, plus `run`. The `Taskfile.
 | `admin` | point-in-polygon on WOF polygons |
 | `analysis` | the Pelias Analyzers as tantivy filters (D29) |
 | `parser` | port of `pelias/parser` (D9) |
-| `postal` | FFI binding to libpostal: `parse_address`, `expand_address` (D9) |
+| `postal` | Rust port of libpostal: `parse_address` (D52) |
 | `coarse` | port of `pelias/placeholder` (D32) |
 | `roads` | Road index and map matching for the Road reverse (D36, D37) |
 | `ingest` | one module per Source |

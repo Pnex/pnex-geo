@@ -12,5 +12,13 @@ regex-automata = "0.4"
 unicode-normalization = "0.1"
 regex-syntax = "0.8"
 
+[features]
+# Links the C library: the reference of the differential tests and of the example `port_parse`.
+c-oracle = []
+
+[[example]]
+name = "port_parse"
+required-features = ["c-oracle"]
+
 [dev-dependencies]
 serde_json = { workspace = true }
