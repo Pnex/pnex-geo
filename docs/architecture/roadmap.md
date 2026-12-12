@@ -35,7 +35,7 @@ flowchart LR
 | Domain | Next | Doc |
 |---|---|---|
 | Storage and Cache | `blocks` mode benchmark, `foyer` check | `storage.md` §7 |
-| Run | Index read from S3 with the Cache, p95 per Cache mode, libpostal port to Rust (D52) | `run.md` §7 |
+| Run | Index read from S3 with the Cache, p95 per Cache mode, libpostal port to Rust (D52), new parser model on CPU (D53) | `run.md` §7 |
 | Data model | WOF layers, OSM popularity | `data-model.md` §6 |
 | Ingestion | deduplication rule, Overture as a Source | `ingestion.md` §7 |
 | Distribution | public Bucket, files per region | `distribution.md` §7 |
