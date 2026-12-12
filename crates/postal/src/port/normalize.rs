@@ -3,6 +3,7 @@
 //! shortcut: the Unicode data here is the data of the Rust standard library and of `unicode-normalization`
 //! (a newer Unicode version): code points added after Unicode 9 can differ. Upgrade with a table from utf8proc.
 
+use super::token::{self, Token};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
@@ -123,6 +124,69 @@ pub fn normalize_string(s: &str) -> String {
     utf8proc_nfc(&utf8_lower(&latin_ascii_simple(s)))
 }
 
+/// The options of `normalize_token` that the address parser uses.
+pub mod token_options {
+    pub const DELETE_FINAL_PERIOD: u64 = 1 << 2;
+    pub const DELETE_ACRONYM_PERIODS: u64 = 1 << 3;
+    pub const SPLIT_ALPHA_FROM_NUMERIC: u64 = 1 << 6;
+    pub const REPLACE_DIGITS: u64 = 1 << 7;
+    /// `ADDRESS_PARSER_NORMALIZE_TOKEN_OPTIONS`.
+    pub const PARSER: u64 = DELETE_FINAL_PERIOD | DELETE_ACRONYM_PERIODS | REPLACE_DIGITS;
+    /// `ADDRESS_PARSER_NORMALIZE_ADMIN_TOKEN_OPTIONS`.
+    pub const ADMIN: u64 = DELETE_FINAL_PERIOD | DELETE_ACRONYM_PERIODS;
+}
+
+/// `add_normalized_token` for the options of `token_options` (no hyphen and no apostrophe options).
+pub fn normalize_token(out: &mut String, text: &str, t: Token, options: u64) {
+    use super::unicode::{is_hyphen, is_letter, is_number};
+    use token_options::*;
+    let s = &text[t.offset..t.offset + t.len];
+    let len = t.len;
+    let (mut last_letter, mut last_number, mut split) = (false, false, false);
+    let mut append_if_not_numeric: Option<&str> = None;
+    for (idx, ch) in s.char_indices() {
+        let (letter, number) = (is_letter(ch), is_number(ch));
+        let full_stop = ch == '.';
+        let mut append = true;
+        if (is_hyphen(ch) || full_stop)
+            && t.kind == token::NUMERIC
+            && options & SPLIT_ALPHA_FROM_NUMERIC != 0
+            && last_letter
+        {
+            append_if_not_numeric = Some(if full_stop { "." } else { "-" });
+            continue;
+        }
+        if !number && let Some(a) = append_if_not_numeric.take() {
+            out.push_str(a);
+        }
+        if number && options & REPLACE_DIGITS != 0 {
+            out.push('D');
+            append = false;
+        }
+        if options & SPLIT_ALPHA_FROM_NUMERIC != 0
+            && t.kind == token::NUMERIC
+            && ((last_letter && number) || (last_number && letter))
+            && !split
+        {
+            out.push(' ');
+            split = true;
+        }
+        if full_stop {
+            if options & DELETE_FINAL_PERIOD != 0 && idx == len - 1 {
+                break;
+            }
+            if t.kind == token::ACRONYM && options & DELETE_ACRONYM_PERIODS != 0 {
+                append = false;
+            }
+        }
+        if append {
+            out.push(ch);
+        }
+        last_letter = letter;
+        last_number = number;
+    }
+}
+
 #[cfg(all(test, not(postal_absent)))]
 mod tests {
     use std::ffi::{CStr, CString, c_char, c_void};
@@ -132,6 +196,16 @@ mod tests {
         fn transliterate(name: *mut c_char, s: *mut c_char, len: usize) -> *mut c_char;
         fn libpostal_setup_datadir(dir: *mut c_char) -> bool;
         fn free(p: *mut c_void);
+        fn cstring_array_new() -> *mut c_void;
+        fn cstring_array_destroy(a: *mut c_void);
+        fn cstring_array_get_string(a: *mut c_void, i: u32) -> *mut c_char;
+        fn normalize_token(a: *mut c_void, s: *mut c_char, t: CToken, options: u64);
+    }
+    #[repr(C)]
+    struct CToken {
+        offset: usize,
+        len: usize,
+        kind: u16,
     }
     // LIBPOSTAL_NORMALIZE_STRING_COMPOSE | LOWERCASE | SIMPLE_LATIN_ASCII
     const OPTIONS: u64 = (1 << 7) | (1 << 4) | (1 << 8);
@@ -220,6 +294,56 @@ mod tests {
             }
         }
         eprintln!("{n} texts");
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn tokens_normalized_as_c() {
+        if !setup() {
+            return;
+        }
+        use super::token_options::*;
+        let (mut bad, mut n) = (0, 0);
+        for t in cases() {
+            let norm = super::normalize_string(&t.replace('\0', " "));
+            let cs = CString::new(norm.clone()).unwrap();
+            for tok in crate::port::scanner::tokenize(&norm) {
+                for opt in [PARSER, ADMIN, ADMIN | SPLIT_ALPHA_FROM_NUMERIC] {
+                    // SAFETY: a C string array for one token, read then destroyed.
+                    let want = unsafe {
+                        let a = cstring_array_new();
+                        normalize_token(
+                            a,
+                            cs.as_ptr() as *mut _,
+                            CToken {
+                                offset: tok.offset,
+                                len: tok.len,
+                                kind: tok.kind,
+                            },
+                            opt,
+                        );
+                        let s = CStr::from_ptr(cstring_array_get_string(a, 0))
+                            .to_string_lossy()
+                            .into_owned();
+                        cstring_array_destroy(a);
+                        s
+                    };
+                    let mut ours = String::new();
+                    super::normalize_token(&mut ours, &norm, tok, opt);
+                    n += 1;
+                    if want != ours {
+                        bad += 1;
+                        if bad <= 10 {
+                            eprintln!(
+                                "{:?} {tok:?} {opt}\n  c:    {want:?}\n  port: {ours:?}",
+                                &norm[tok.offset..tok.offset + tok.len]
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{n} normalized tokens");
         assert_eq!(bad, 0);
     }
 }

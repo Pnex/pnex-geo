@@ -3059,6 +3059,7 @@ version = "0.1.0"
 dependencies = [
  "memmap2 0.9.12",
  "regex-automata",
+ "regex-syntax",
  "serde_json",
  "unicode-normalization",
 ]

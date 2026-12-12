@@ -7,6 +7,7 @@ pub mod normalize;
 pub mod scanner;
 pub mod token;
 pub mod trie;
+pub mod unicode;
 
 use bin::{Cursor, Graph, open};
 use crf::Crf;
