@@ -1,5 +1,7 @@
 //! libpostal through FFI (D9): the address parser only. The model folder is loaded one time per process.
 
+pub mod port;
+
 use std::ffi::{CStr, CString, c_char};
 use std::sync::{Mutex, OnceLock};
 

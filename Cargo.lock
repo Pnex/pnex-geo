@@ -3056,6 +3056,10 @@ dependencies = [
 [[package]]
 name = "postal"
 version = "0.1.0"
+dependencies = [
+ "memmap2 0.9.12",
+ "serde_json",
+]
 
 [[package]]
 name = "postcard"

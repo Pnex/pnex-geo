@@ -5,3 +5,9 @@ edition.workspace = true
 license.workspace = true
 links = "postal"
 build = "build.rs"
+
+[dependencies]
+memmap2 = "0.9"
+
+[dev-dependencies]
+serde_json = { workspace = true }
