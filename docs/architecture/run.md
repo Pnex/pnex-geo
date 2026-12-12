@@ -297,7 +297,7 @@ Road index: `way_id`, `class`, `ref`, `name`, `oneway`, `max_speed`, `cell` (mul
 - Parser (crate `parser`): a port of `pelias/parser` 5.0.0. On 5,518 texts, it gives the same solutions as the JS Parser (`tools/parser_compare.py`), 5 times faster. On the 337 texts where the Oracle uses the Parser, the `parsed_text` is the same 333 times. In the 4 other cases, libpostal and the Fallback query of PNeX Pelias find a result. Autocomplete uses it as its text sanitizer, before `_address_layer_filter`, as in Pelias. Then `_tokenizer` and the views `admin_multi_match_first` and `admin_multi_match_last` use its `parsed_text`.
 - libpostal in Rust (D52). `postal::parse` gives the same result as `parse_address` of the C library on 13,444 texts. The example `port_parse` and the test `parse_as_c` compare the two. No more work on the port: D53 replaces it.
 - New parser (D53), in this order:
-  1. Make a test set with known answers from the Belgian OA addresses. Measure libpostal on it, field by field: this is the target to pass.
+  1. Target: libpostal gives all the fields correct for 93.9 % of 13,358 Belgian addresses with known answers (journal `2026-12-12-parser-test-set-belgium.md`, example `eval`).
   2. Train a small neural model for CPU (`candle` or `ort`) on current OSM and OA data. Limits: 1 ms per parse, less than 200 MiB.
   3. Replace the crate `postal`. Remove the libpostal model from the Artifact and the port of D52.
   4. The user must choose the scope of the training data: the world, Europe or the countries of the Artifact.
