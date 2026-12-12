@@ -3060,6 +3060,7 @@ dependencies = [
  "memmap2 0.9.12",
  "regex-automata",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

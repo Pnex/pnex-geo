@@ -115,7 +115,7 @@ pub fn tokenize(text: &str) -> Vec<Token> {
 }
 
 #[cfg(all(test, not(postal_absent)))]
-mod tests {
+pub(crate) mod tests {
     use super::Token;
     use std::ffi::{CString, c_char, c_void};
 

@@ -3,6 +3,7 @@
 
 pub mod bin;
 pub mod crf;
+pub mod normalize;
 pub mod scanner;
 pub mod token;
 pub mod trie;
