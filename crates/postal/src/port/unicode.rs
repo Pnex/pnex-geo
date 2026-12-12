@@ -46,6 +46,8 @@ category!(is_letter, r"\p{L}");
 category!(is_number, r"\p{N}");
 // `utf8_is_digit`: Nd.
 category!(is_digit, r"\p{Nd}");
+// `utf8_is_separator`: Zs, Zl, Zp.
+category!(is_separator, r"\p{Z}");
 category!(is_dash_punctuation, r"\p{Pd}");
 // `utf8_is_punctuation`: Pd, Pe, Pf, Pi, Po, Ps (not Pc).
 category!(is_punctuation, r"[\p{Pd}\p{Pe}\p{Pf}\p{Pi}\p{Po}\p{Ps}]");

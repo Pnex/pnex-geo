@@ -89,11 +89,15 @@ enum State {
 /// `trie_search_tokens_with_phrases`: `s` is the text of the token offsets (the NUL-separated strings of a
 /// `cstring_array` in the address parser).
 pub fn search_tokens(t: &Trie, s: &[u8], tokens: &[Token]) -> Vec<Phrase> {
+    search_tokens_from(t, s, tokens, t.root())
+}
+
+/// `trie_search_tokens_from_index`.
+pub fn search_tokens_from(t: &Trie, s: &[u8], tokens: &[Token], start: u32) -> Vec<Phrase> {
     let mut phrases = Vec::new();
     if tokens.is_empty() {
         return phrases;
     }
-    let start = t.root();
     let (mut node_id, mut last_node_id) = (start, start);
     let mut node = t.node(node_id);
     let mut last_node = node;
@@ -299,8 +303,324 @@ pub fn memberships(phrases: &[Phrase], n: usize) -> Vec<i64> {
     out
 }
 
+/// `utf8proc_iterate` on a NUL-terminated string (0 after the end): (length, code point), or (-1, -1).
+pub(crate) fn iterate(b: &[u8], i: usize) -> (isize, i32) {
+    let get = |k: usize| b.get(k).copied().unwrap_or(0);
+    let c = get(i);
+    let (n, init) = match c {
+        0x00..=0x7F => return (1, c as i32),
+        0xC2..=0xDF => (2, (c & 0x1F) as u32),
+        0xE0..=0xEF => (3, (c & 0x0F) as u32),
+        0xF0..=0xF4 => (4, (c & 0x07) as u32),
+        _ => return (-1, -1),
+    };
+    let mut cp = init;
+    for k in 1..n {
+        let x = get(i + k);
+        if x & 0xC0 != 0x80 {
+            return (-1, -1);
+        }
+        cp = (cp << 6) | (x & 0x3F) as u32;
+    }
+    let min = [0, 0, 0x80, 0x800, 0x10000][n];
+    if cp < min || cp > 0x10FFFF || (0xD800..0xE000).contains(&cp) {
+        return (-1, -1);
+    }
+    (n as isize, cp as i32)
+}
+
+fn ch(cp: i32) -> char {
+    char::from_u32(cp as u32).unwrap_or('\0')
+}
+
+fn is_separator(c: char) -> bool {
+    super::unicode::is_separator(c)
+}
+
+/// `trie_search_suffixes_from_index_get_suffix_char`: the longest key `\x03` + reversed suffix of `word`.
+pub fn search_suffix(t: &Trie, word: &[u8], start: u32) -> Phrase {
+    if word.is_empty() {
+        return Phrase::default();
+    }
+    let n = t.node(start);
+    let id = t.transition(n, 0x03);
+    if t.node(id).check != start as i32 {
+        return Phrase::default();
+    }
+    suffixes_from(t, word, id)
+}
+
+/// `trie_search_suffixes_from_index`.
+#[allow(unused_assignments)]
+fn suffixes_from(t: &Trie, w: &[u8], start: u32) -> Phrase {
+    let len = w.len();
+    let (mut last_node_id, mut node_id) = (start, start);
+    let mut node = t.node(start);
+    let (mut value, mut phrase_start, mut phrase_len) = (0u32, 0u32, 0u32);
+    let mut index = len as isize;
+    let mut in_tail = false;
+    let all = t.tail();
+    let mut cur_tail = usize::MAX; // position in the tail array; MAX: the empty string
+    let tc = |p: usize| {
+        if p == usize::MAX {
+            0
+        } else {
+            all.get(p).copied().unwrap_or(0)
+        }
+    };
+    let mut tail_remaining = 0usize;
+    let mut tail_value = 0u32;
+    while index > 0 {
+        // utf8proc_iterate_reversed
+        let mut p = index as usize;
+        loop {
+            p -= 1;
+            if w[p] & 0xC0 != 0x80 || p == 0 {
+                break;
+            }
+        }
+        let (char_len, cp) = iterate(&w[..index as usize], p);
+        if char_len <= 0 || cp < 0 {
+            return Phrase::default();
+        }
+        index -= char_len;
+        let cpos = index as usize;
+        let char_len = char_len as usize;
+        if in_tail
+            && tail_remaining >= char_len
+            && (0..char_len).all(|k| tc(cur_tail + k) == w[cpos + k])
+        {
+            tail_remaining -= char_len;
+            cur_tail += char_len;
+            phrase_start = index as u32;
+            if tail_remaining == 0 {
+                phrase_len = (len as isize - index) as u32;
+                value = tail_value;
+                break;
+            }
+            continue;
+        } else if in_tail {
+            break;
+        }
+        let mut i = 0;
+        while i < char_len {
+            node_id = t.transition(node, w[cpos + i]);
+            node = t.node(node_id);
+            if node.check != last_node_id as i32 {
+                index = 0;
+                break;
+            } else if node.base < 0 {
+                let (tail, d) = t.data_node(node);
+                tail_value = d;
+                cur_tail = tail as usize;
+                tail_remaining = all[cur_tail.min(all.len())..]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(0);
+                in_tail = true;
+                let rem = char_len - i - 1;
+                if rem > 0 && (0..rem).all(|k| w[cpos + i + 1 + k] == tc(cur_tail + k)) {
+                    tail_remaining -= rem;
+                    cur_tail += rem;
+                } else if rem > 0 {
+                    index = 0;
+                    break;
+                }
+                if tail_remaining == 0 {
+                    phrase_start = index as u32;
+                    phrase_len = (len as isize - index) as u32;
+                    value = tail_value;
+                    index = 0;
+                }
+                break;
+            } else if i == char_len - 1 {
+                let term = t.transition_node(node, 0);
+                if term.check == node_id as i32 {
+                    value = t.data_node(term).1;
+                    phrase_start = index as u32;
+                    phrase_len = (len as isize - index) as u32;
+                }
+            }
+            i += 1;
+            last_node_id = node_id;
+        }
+    }
+    Phrase {
+        start: phrase_start,
+        len: phrase_len,
+        data: value,
+    }
+}
+
+/// `trie_search_prefixes_from_index_get_prefix_char`: the longest key `\x02` + prefix of `word`.
+pub fn search_prefix(t: &Trie, word: &[u8], start: u32) -> Phrase {
+    let n = t.node(start);
+    let id = t.transition(n, 0x02);
+    if t.node(id).check != start as i32 {
+        return Phrase::default();
+    }
+    prefixes_from(t, word, id)
+}
+
+/// `trie_search_prefixes_from_index`. `w` is NUL-terminated after its end.
+#[allow(unused_assignments)]
+fn prefixes_from(t: &Trie, w: &[u8], start: u32) -> Phrase {
+    use super::unicode::{is_hyphen, is_punctuation};
+    let len = w.len();
+    let (mut node_id, mut last_node_id) = (start, start);
+    let mut node = t.node(start);
+    let mut last_node = node;
+    let (mut value, mut phrase_start, mut phrase_len) = (0u32, 0u32, 0u32);
+    let mut ptr = 0usize;
+    let mut idx = 0usize;
+    let mut first_char = true;
+    let mut phrase_at_hyphen = false;
+    let all = t.tail();
+    let byte = |k: usize| w.get(k).copied().unwrap_or(0);
+    while idx < len {
+        let (char_len, cp) = iterate(w, ptr);
+        if char_len <= 0 || cp < 0 {
+            break;
+        }
+        let char_len = char_len as usize;
+        let c = ch(cp);
+        let hyphen = is_hyphen(c);
+        let space = is_separator(c);
+        let mut cptr = ptr;
+        let (mut skip_char, mut break_out) = (false, false);
+        let mut i = 0;
+        while i < char_len {
+            node_id = t.transition(last_node, byte(cptr));
+            node = t.node(node_id);
+            if node.check != last_node_id as i32 {
+                if hyphen || (space && byte(ptr) != b' ') {
+                    node_id = t.transition(last_node, b' ');
+                    node = t.node(node_id);
+                }
+                if hyphen && node.check != last_node_id as i32 {
+                    if phrase_len > 0 && phrase_len as usize == idx {
+                        phrase_at_hyphen = true;
+                    }
+                    ptr += char_len;
+                    idx += char_len;
+                    node_id = last_node_id;
+                    node = t.node(node_id);
+                    skip_char = true;
+                    break;
+                } else if node.check != last_node_id as i32 {
+                    break_out = true;
+                    break;
+                }
+                break;
+            }
+            if first_char {
+                phrase_start = idx as u32;
+                first_char = false;
+            }
+            if node.base < 0 {
+                let (tail, d) = t.data_node(node);
+                let ct = (tail as usize).min(all.len());
+                let tail_s = &all[ct..];
+                let cur_len = tail_s.iter().position(|&b| b == 0).unwrap_or(tail_s.len());
+                let mut match_len = i + 1;
+                let offset = i + 1;
+                let mut tail_pos = 0;
+                if char_len > 1 {
+                    if strneq(&w[(ptr + offset).min(len)..], tail_s, char_len - offset) {
+                        match_len += char_len - offset;
+                        tail_pos = char_len - offset;
+                    } else {
+                        return Phrase::default();
+                    }
+                }
+                let tml = common_prefix_len(
+                    &w[(ptr + char_len).min(len)..],
+                    &tail_s[tail_pos.min(tail_s.len())..],
+                    cur_len.saturating_sub(tail_pos),
+                );
+                match_len += tml;
+                if tml == cur_len.wrapping_sub(tail_pos) {
+                    if phrase_at_hyphen {
+                        let (cl, cp2) = iterate(w, ptr + char_len);
+                        if cl > 0 && cp2 >= 0 {
+                            let c2 = ch(cp2);
+                            if cp2 != 0
+                                && !is_hyphen(c2)
+                                && !is_separator(c2)
+                                && !is_punctuation(c2)
+                            {
+                                return Phrase {
+                                    start: phrase_start,
+                                    len: phrase_len,
+                                    data: value,
+                                };
+                            }
+                        }
+                    }
+                    if first_char {
+                        phrase_start = idx as u32;
+                    }
+                    phrase_len = (idx + match_len) as u32 - phrase_start;
+                    return Phrase {
+                        start: phrase_start,
+                        len: phrase_len,
+                        data: d,
+                    };
+                } else {
+                    return Phrase::default();
+                }
+            } else if node.check == last_node_id as i32 {
+                let term = t.transition_node(node, 0);
+                if term.check == node_id as i32 && term.base < 0 {
+                    phrase_len = (idx + char_len) as u32 - phrase_start;
+                    value = t.data_node(term).1;
+                }
+            }
+            last_node = node;
+            last_node_id = node_id;
+            cptr += 1;
+            i += 1;
+        }
+        if break_out {
+            break;
+        } else if skip_char {
+            continue;
+        }
+        idx += char_len;
+        ptr += char_len;
+    }
+    if phrase_len == 0 {
+        return Phrase::default();
+    }
+    Phrase {
+        start: phrase_start,
+        len: phrase_len,
+        data: value,
+    }
+}
+
+/// `utf8_common_prefix_len`: the bytes of the common prefix in whole characters, up to `len`.
+fn common_prefix_len(a: &[u8], b: &[u8], len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    loop {
+        let ((l1, c1), (l2, c2)) = (iterate(a, i), iterate(b, j));
+        if l1 <= 0 || l2 <= 0 || c1 <= 0 || c2 <= 0 || c1 != c2 {
+            return n;
+        }
+        i += l1 as usize;
+        j += l2 as usize;
+        n += l1 as usize;
+        if n >= len {
+            return n;
+        }
+    }
+}
+
 #[cfg(all(test, not(postal_absent)))]
-mod tests {
+pub(crate) mod tests {
     use super::{Phrase, Token};
     use crate::port::normalize::{normalize_string, normalize_token, token_options};
     use std::ffi::{CString, c_char, c_void};
