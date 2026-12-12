@@ -5,6 +5,7 @@ pub mod bin;
 pub mod crf;
 pub mod normalize;
 pub mod scanner;
+pub mod search;
 pub mod token;
 pub mod trie;
 pub mod unicode;

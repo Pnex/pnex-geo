@@ -26,9 +26,9 @@ pub const NO_PREFIX: Prefix = Prefix {
 };
 
 #[derive(Clone, Copy)]
-struct Node {
-    base: i32,
-    check: i32,
+pub(crate) struct Node {
+    pub base: i32,
+    pub check: i32,
 }
 
 impl Trie {
@@ -63,7 +63,7 @@ impl Trie {
 
     /// `trie_get_node`: the null node out of the array and below the root.
     #[inline]
-    fn node(&self, i: u32) -> Node {
+    pub(crate) fn node(&self, i: u32) -> Node {
         if (i as usize) >= self.nodes.len() || i < ROOT {
             return Node { base: 0, check: 0 };
         }
@@ -75,12 +75,12 @@ impl Trie {
     }
 
     #[inline]
-    fn transition(&self, node: Node, c: u8) -> u32 {
+    pub(crate) fn transition(&self, node: Node, c: u8) -> u32 {
         (node.base as u32).wrapping_add(self.alpha_map[c as usize] as u32 + 1)
     }
 
     /// `trie_get_data_node`: (tail, data) of a node with a negative base.
-    fn data_node(&self, node: Node) -> (u32, u32) {
+    pub(crate) fn data_node(&self, node: Node) -> (u32, u32) {
         let i = node.base.unsigned_abs() as usize;
         if node.base >= 0 || i >= self.data.len() {
             return (0, 0);
@@ -204,6 +204,24 @@ impl Trie {
 
     pub fn root(&self) -> u32 {
         ROOT
+    }
+
+    /// `trie_get_transition`: the node after `c`, with no check of the lower bound.
+    pub(crate) fn transition_node(&self, node: Node, c: u8) -> Node {
+        let i = self.transition(node, c) as usize;
+        if i >= self.nodes.len() {
+            return Node { base: 0, check: 0 };
+        }
+        let (base, check) = self.nodes.get(i);
+        Node {
+            base: base as i32,
+            check: check as i32,
+        }
+    }
+
+    /// The tail array: NUL-terminated strings.
+    pub(crate) fn tail(&self) -> &[u8] {
+        self.tail.bytes()
     }
 }
 
